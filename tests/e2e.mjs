@@ -1,9 +1,10 @@
 // Сквозная проверка в браузере: node tests/e2e.mjs
-// Поднимает локальный сервер, проходит игру мышью (компьютер) и пальцем (телефон).
+// Проходит все три района мышью (компьютер) и пальцем (телефон) одновременно.
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { solution, FALSE_BRANCHES, CHOICES, EVENTS, DISTRICTS } from '../game/maze.js';
 
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
@@ -11,195 +12,147 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 8099;
 const server = spawn(process.execPath, [join(root, 'tools/serve.mjs'), String(PORT)], { stdio: 'ignore' });
 await new Promise(r => setTimeout(r, 500));
-
-let failed = 0, passed = 0;
-const check = (name, ok, detail = '') => {
-  if (ok) { passed++; console.log('  ✓ ' + name); } else { failed++; console.log('  ✗ ' + name + (detail ? ' — ' + detail : '')); }
-};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function run(label, ctxOpts, input) {
-  console.log(`\n${label}`);
+async function run(label, opts, input) {
+  const log = []; let failed = 0;
+  const check = (name, ok, detail = '') => { if (!ok) failed++; log.push(`  ${ok ? '✓' : '✗'} ${name}${!ok && detail ? ' — ' + detail : ''}`); };
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
-  const ctx = await browser.newContext(ctxOpts);
-  const page = await ctx.newPage();
-  const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
-  await page.goto(`http://localhost:${PORT}/`);
-  const cdp = input === 'touch' ? await ctx.newCDPSession(page) : null;
+  try {
+    const ctx = await browser.newContext(opts), page = await ctx.newPage(), errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(`http://localhost:${PORT}/`);
+    const cdp = input === 'touch' ? await ctx.newCDPSession(page) : null;
 
-  const st = () => page.evaluate(() => ({ trail: __ny2027.S.walker.trail.join('-'), stage: __ny2027.S.walker.stage, mode: __ny2027.S.mode }));
-  const scr = n => page.evaluate(n => __ny2027.toScreen(n), n);
-  const toast = () => page.$eval('#toast', t => t.classList.contains('show') ? t.textContent : '');
+    const st = () => page.evaluate(() => { const S = __ny2027.S; return { trail: S.walker.trail.join('-'), last: S.walker.last, mid: !!S.walker.cur, stage: S.walker.stage, mode: S.mode }; });
+    const scr = n => page.evaluate(n => __ny2027.toScreen(n), n);
+    const toast = () => page.$eval('#toast', t => t.classList.contains('show') ? t.textContent : '');
+    const until = (fn, arg, timeout = 9000) => page.waitForFunction(fn, arg, { timeout }).then(() => true, () => false);
+    const idle = () => until(() => __ny2027.S.mode === 'play' && !__ny2027.S.walking);
+    const settled = () => until(() => { const c = __ny2027.cam, p = window.__p || [0, 0]; window.__p = [c.x, c.y]; return !c.focus && Math.abs(c.x - p[0]) + Math.abs(c.y - p[1]) < 0.4; });
+    const shot = name => page.screenshot({ path: join(root, `tests/last-${input}-${name}.png`) });
 
-  // Жест: нажать в первой точке, провести через остальные, отпустить.
-  async function gesture(points, { release = true } = {}) {
-    // Жест начинается с конца линии (там, где игрок её «берёт»), если не задано иное.
-    const pts = [];
-    for (const [i, p] of points.entries()) pts.push(typeof p !== 'string' ? p : await scr(i === 0 ? '@head' : p));
-    if (input === 'mouse') {
-      await page.mouse.move(...pts[0]); await page.mouse.down();
-      for (let i = 1; i < pts.length; i++) {
-        const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-        await page.mouse.move(...pts[i], { steps: Math.max(2, Math.round(d / 6)) });
+    const down = ([x, y]) => input === 'mouse' ? page.mouse.move(x, y).then(() => page.mouse.down()) : cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+    const move = ([x, y]) => input === 'mouse' ? page.mouse.move(x, y) : cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y, id: 1 }] });
+    const up = () => input === 'mouse' ? page.mouse.up() : cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    // Ведение линии: палец проходит те же смещения, что и дорожка. part < 1 — остановка на полпути последней дорожки.
+    async function draw(nodes, { part = 1, release = true } = {}) {
+      let at = await scr('@head');
+      await down(at);
+      for (const [i, n] of nodes.entries()) {
+        const [dx, dy] = await page.evaluate(n => { const h = __ny2027.S.walker.head(), t = __ny2027.NODES[n], s = __ny2027.cam.scale; return [(t[0] - h[0]) * s, (t[1] - h[1]) * s]; }, n);
+        const q = i === nodes.length - 1 ? part : 1, steps = 10, from = at;
+        for (let k = 1; k <= steps; k++) { at = [from[0] + dx * q * k / steps, from[1] + dy * q * k / steps]; await move(at); }
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
       }
-      if (release) await page.mouse.up();
-    } else {
-      const tp = ([x, y]) => [{ x, y, id: 1 }];
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: tp(pts[0]) });
-      let prev = pts[0];
-      for (let i = 1; i < pts.length; i++) {
-        const d = Math.hypot(pts[i][0] - prev[0], pts[i][1] - prev[1]), n = Math.max(2, Math.round(d / 6));
-        for (let k = 1; k <= n; k++) {
-          const p = [prev[0] + (pts[i][0] - prev[0]) * k / n, prev[1] + (pts[i][1] - prev[1]) * k / n];
-          await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: tp(p) });
-        }
-        prev = pts[i];
+      // Касания доставляются с задержкой в кадр-другой: ждём, пока линия их отработает.
+      await sleep(120);
+      if (release) await up();
+      return at;
+    }
+    async function tap(n) { await settled(); await down(await scr(n)); await up(); await sleep(60); await until(() => !__ny2027.S.walking); }
+    async function go(to, how = 'tap') {     // по верному пути до узла to
+      for (;;) {
+        const s = await st(), path = solution(s.stage), i = path.indexOf(s.last);
+        if (s.last === to || i < 0) return;
+        const next = path[i + 1];
+        if (how === 'tap') await tap(next); else await draw([next]);
+        if ((await st()).last !== next) { check(`шаг ${s.last} → ${next}`, false, JSON.stringify(await st())); return; }
+        if (EVENTS.some(e => e.node === next) && (await st()).mode !== 'play') return;
       }
-      if (release) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     }
-  }
-  async function tapNode(node) {
-    const [x, y] = await scr(node);
-    if (input === 'mouse') await page.mouse.click(x, y);
-    else {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const onScreen = n => page.evaluate(n => { const [x, y] = __ny2027.toScreen(n), r = document.querySelector('#stage').getBoundingClientRect(); return x > r.left && x < r.right && y > r.top && y < r.bottom; }, n);
+
+    // --- Заставка и звук
+    check('заставка: общий вид городка и утверждённые тексты', await page.evaluate(() =>
+      document.querySelector('.title').textContent.replace(/\s/g, ' ') === 'Ну что, в 2027?' && document.querySelector('.subtitle').textContent === 'Маршрут построен. Но это не точно.' &&
+      document.querySelector('#go').textContent === 'Пойти' && document.querySelector('.splash-art img').naturalWidth > 0));
+    const pressed = () => page.$eval('#splash .sound-toggle', b => b.getAttribute('aria-pressed'));
+    await page.click('#splash .sound-toggle'); const off = await pressed();
+    await page.click('#splash .sound-toggle'); check('переключатель звука', off === 'false' && await pressed() === 'true');
+    await page.click('#go'); await sleep(200);
+    check('экран показывает только часть карты', await page.evaluate(() => { const v = __ny2027.cam.v; return v.w < 1208 * .65 && v.h < 3400 * .3; }));
+
+    // --- Управление
+    await tap('r2'); check('касание несоседнего узла ничего не делает', (await st()).trail === 'S');
+    { const [x, y] = await scr('S'); await down([x, y]); await move([x - 120, y - 260]); await up(); }
+    check('резкий бросок не прыгает через дворы', ['S', 'S-A'].includes((await st()).trail), (await st()).trail);
+    const before = await page.evaluate(() => __ny2027.cam.y);
+    { const s = await st(); await draw(s.last === 'S' ? ['A', 'r1', 'r2'] : ['r1', 'r2'], { release: false }); }
+    check('одно ведение проходит несколько дорожек, пока камера едет', (await st()).last === 'r2', JSON.stringify(await st()));
+    const still = JSON.stringify(await page.evaluate(() => __ny2027.S.walker.head())); await sleep(500);
+    check('неподвижный палец не тянет линию вслед за камерой', still === JSON.stringify(await page.evaluate(() => __ny2027.S.walker.head())));
+    await up(); await settled();
+    check('камера сместилась вслед за линией, конец линии на экране', await page.evaluate(y => __ny2027.cam.y < y - 50, before) && await onScreen('@head'));
+    await draw(['B'], { part: 0.5 });
+    check('после отпускания линия остаётся посреди дорожки', (await st()).mid && (await st()).last === 'r2');
+    await tap('B'); check('касание продолжает линию с середины', (await st()).last === 'B');
+
+    // --- Три района: ложная ветвь, перестройка, ложный новый проход, возврат
+    const joke = /По предварительным данным|осознания ошибки|Навигатор уверен|искать план В/;
+    const chain = b => b.map(e => e[1]);
+    for (let k = 0; k < 3; k++) {
+      const [f1, f2] = DISTRICTS[k].forks, ev = EVENTS[k];
+      const fork = k % 2 ? f1 : f2, branch = FALSE_BRANCHES.find(b => b[0][0] === fork);
+      await go(fork); await settled();
+      const leaf = branch.at(-1)[1];
+      check(`район ${k + 1}: от развилки ${fork} не видно, что ветвь тупиковая`, !(await onScreen(leaf)));
+      await shot(`d${k + 1}-fork`);
+      const checkpoint = k ? EVENTS[k - 1].node : 'S';
+      for (const n of chain(branch)) await tap(n);
+      check(`район ${k + 1}: тупик ${leaf}, утверждённая шутка`, joke.test(await toast()) && (await st()).mode === 'frozen');
+      await idle();
+      check(`район ${k + 1}: возврат к ${checkpoint}, состояние ${k} сохранено`, (await st()).last === checkpoint && (await st()).stage === k, JSON.stringify(await st()));
+      await go(ev.node, k === 1 ? 'draw' : 'tap');
+      check(`перестройка ${k + 1}: реплика и заморозка`, (await toast()) === ev.text && (await st()).mode === 'frozen', await toast());
+      const old = CHOICES[k * 3], right = CHOICES[k * 3 + 1], wrong = CHOICES[k * 3 + 2];
+      check(`перестройка ${k + 1}: оба новых прохода подсвечены одинаково`, await until(ids => {
+        const g = document.querySelector('.flash'), a = [...g.children], by = i => a.filter(p => p.dataset.choice === String(i)).map(p => ['stroke', 'stroke-width', 'opacity'].map(x => p.getAttribute(x)).join()).join(';');
+        return +g.getAttribute('opacity') > .5 && a.length === 4 && by(ids[0]) && by(ids[0]) === by(ids[1]);
+      }, [k * 3 + 1, k * 3 + 2]));
+      check(`перестройка ${k + 1}: изменение видно — оба новых прохода и развилка в кадре`, await onScreen(ev.node) && await onScreen(right[0][1]) && await onScreen(wrong[0][1]));
+      await shot(`d${k + 1}-rebuild`);
+      check(`перестройка ${k + 1}: старый проход исчез, у него одна преграда`, await page.evaluate(i => {
+        const roads = [...document.querySelectorAll(`#world g.choice-road[data-choice="${i}"]`)];
+        return roads.length === 4 && roads.every(r => r.getAttribute('opacity') === '0') && [...document.querySelectorAll('.barrier-slot')].filter(b => b.dataset.choice === String(i) && b.getAttribute('opacity') === '1').length === 1;
+      }, k * 3));
+      await idle(); await settled();
+      const wl = wrong.at(-1)[1];
+      check(`перестройка ${k + 1}: конец ложного прохода не виден`, !(await onScreen(wl)));
+      await tap(old[0][1]); check(`перестройка ${k + 1}: в закрытый проход не войти`, (await st()).last === ev.node && !(await st()).mid);
+      for (const n of chain(wrong)) await tap(n);
+      await idle();
+      check(`ложный новый проход ${wl}: возврат к перестройке ${ev.node}`, (await st()).last === ev.node && (await st()).stage === k + 1, JSON.stringify(await st()));
     }
-  }
-  // Резкий бросок одним событием (проверка «прыжка через стену»).
-  async function fling(a, b) {
-    const A = await scr(a), B = await scr(b);
-    if (input === 'mouse') { await page.mouse.move(...A); await page.mouse.down(); await page.mouse.move(...B, { steps: 1 }); await page.mouse.up(); }
-    else {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: A[0], y: A[1], id: 1 }] });
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: B[0], y: B[1], id: 1 }] });
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    }
-  }
-  const waitPlay = async () => { for (let i = 0; i < 60; i++) { if ((await st()).mode === 'play') return; await sleep(100); } };
-
-  check('заставка: заголовок, подпись, кнопка «Пойти»', await page.evaluate(() =>
-    document.querySelector('.title').textContent.replace(/\s/g, ' ') === 'Ну что, в 2027?' &&
-    document.querySelector('.subtitle').textContent === 'Маршрут построен. Но это не точно.' &&
-    document.querySelector('#go').textContent === 'Пойти'));
-  // Звук
-  await page.click('#splash .sound-toggle');
-  check('переключатель звука выключает', await page.$eval('#splash .sound-toggle', b => b.getAttribute('aria-pressed')) === 'false');
-  await page.click('#splash .sound-toggle');
-  check('переключатель звука включает', await page.$eval('#splash .sound-toggle', b => b.getAttribute('aria-pressed')) === 'true');
-
-  await page.click('#go'); await sleep(300);
-  check('после «Пойти» открыта карта', await page.isVisible('#map'));
-
-  // Касание не у конца линии ничего не делает
-  await gesture([await scr('B'), await scr('D')]);
-  check('касание в другом месте экрана не двигает линию', (await st()).trail === 'S');
-
-  // Прыжок через стену
-  await fling('S', 'Q');
-  check('резкий бросок к Q не перепрыгивает стену', !(await st()).trail.includes('Q'), (await st()).trail);
-
-  // Тупик a1 в состоянии 0
-  await gesture(['S', 'A', 'a1']);
-  check('тупик: появилась шутка', /По предварительным данным|осознания ошибки|Навигатор|План Б/.test(await toast()), await toast());
-  await sleep(2600); await waitPlay();
-  let s = await st();
-  check('тупик: линия погасла до входа, состояние 0 сохранено', s.trail === 'S' && s.stage === 0, JSON.stringify(s));
-
-  // Можно выбрать соседнюю развилку одним касанием, затем продолжить линию.
-  await tapNode('A');
-  check('касание соседней развилки проводит линию по одному ребру', (await st()).trail === 'S-A');
-  await gesture(['A', 'B']);
-  check('после отпускания линия остаётся', (await st()).trail === 'S-A-B', (await st()).trail);
-  // Перестройка 1 — продолжаем с конца линии
-  await gesture(['B', 'D']);
-  s = await st();
-  check('перестройка 1 (калитка) в точке D', s.stage === 1 && s.mode === 'frozen', JSON.stringify(s));
-  check('реплика калитки', (await toast()).includes('2026-й его не согласовал'), await toast());
-  await sleep(300);
-  await gesture(['D', 'Q']);
-  check('во время перестройки ввод заморожен', (await st()).trail === 'S-A-B-D');
-  await waitPlay();
-  // Закрытый проход
-  await gesture(['D', 'P']);
-  check('закрытый проход D→P не пускает', !(await st()).trail.includes('P'), (await st()).trail);
-  check('линия не исчезла после выхода с дорожки', (await st()).trail.startsWith('S-A-B-D'));
-  // Тупик m1 после перестройки 1
-  await gesture(['D', 'Q', 'M', 'm1']);
-  await sleep(2600); await waitPlay();
-  s = await st();
-  check('тупик m1: сброс к калитке, перестройка 1 сохранена', s.trail === 'S-A-B-D' && s.stage === 1, JSON.stringify(s));
-  // До перестройки 2
-  await gesture(['D', 'Q', 'M', 'F']);
-  s = await st();
-  check('перестройка 2 (поворот) в точке F', s.stage === 2, JSON.stringify(s));
-  check('реплика поворота', (await toast()).includes('задним числом'), await toast());
-  await waitPlay();
-  check('после поворота закрытая дорожка исчезла, новая видна', await page.evaluate(() => {
-    const r = [...document.querySelectorAll('.choice-road')];
-    return r[2].getAttribute('opacity') === '0' && r[3].getAttribute('opacity') === '1';
-  }));
-  // Тупик f1
-  await gesture(['F', 'f1']);
-  await sleep(2600); await waitPlay();
-  s = await st();
-  check('тупик f1: сброс к повороту, состояние 2 сохранено', s.trail === 'S-A-B-D-Q-M-F' && s.stage === 2, JSON.stringify(s));
-  // Старый путь через R закрыт
-  await gesture(['F', 'R']);
-  check('после поворота путь через мост R закрыт', !(await st()).trail.includes('R'), (await st()).trail);
-  await gesture(['F', 'T', 'N', 'H']);
-  s = await st();
-  check('перестройка 3 (ограда) в точке H', s.stage === 3, JSON.stringify(s));
-  check('реплика ограды', (await toast()).includes('Выход перенесли'), await toast());
-  await waitPlay();
-  // Пауза при сворачивании
-  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
-  check('сворачивание ставит на паузу', await page.evaluate(() => document.body.classList.contains('paused')));
-  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { value: false, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
-  // Короткий выход закрыт
-  await gesture(['H', 'V']);
-  check('короткий выход через V закрыт', !(await st()).trail.includes('V'));
-  // Тупик n1 после всех перестроек, затем финал с нуля
-  await gesture(['H', 'N', 'n1']);
-  await sleep(2600); await waitPlay();
-  s = await st();
-  // Тупик n1 ответвляется до ограды (у N), поэтому линия гаснет до поворота F, а не вперёд до H.
-  check('тупик n1 (до ограды): сброс к повороту F, все три перестройки сохранены', s.trail === 'S-A-B-D-Q-M-F' && s.stage === 3, JSON.stringify(s));
-  // Касание, когда линия остановилась посреди дорожки
-  const [fx, fy] = await scr('F'), [tx, ty] = await scr('T');
-  await gesture(['@head', [(fx + tx) / 2, (fy + ty) / 2]]);
-  check('линия остановилась посреди дорожки F–T', (await st()).trail === 'S-A-B-D-Q-M-F');
-  await tapNode('T');
-  check('касание конца дорожки продолжает линию с середины', (await st()).trail === 'S-A-B-D-Q-M-F-T', (await st()).trail);
-  await tapNode('W');
-  check('касание дальнего узла (не соседа) ничего не делает', (await st()).trail === 'S-A-B-D-Q-M-F-T');
-  await gesture(['T', 'N', 'H', 'W', 'X']);
-  check('линия дошла до 2027', (await st()).mode === 'finale');
-  await page.waitForSelector('#finale:not([hidden])', { timeout: 6000 }).catch(() => {});
-  const fin = await page.evaluate(() => [document.querySelector('#fin-title').textContent, document.querySelector('#fin-wish').textContent, document.querySelector('#fin-body').textContent]);
-  check('финал: поздравление из плана', fin[0] === 'Ну вот, теперь точно в 2027-м.' && fin[1] === 'С Новым годом!' && fin[2].startsWith('Пусть новый год удивляет'), fin.join(' | '));
-  check('финал: город загорелся', await page.evaluate(() => document.querySelector('#map').classList.contains('lit-city')));
-  await page.screenshot({ path: join(root, `tests/last-finale-${input}.png`) });
-  await page.click('#again');
-  s = await st();
-  check('«Пройти ещё раз» возвращает к началу', s.trail === 'S' && s.stage === 0 && s.mode === 'play', JSON.stringify(s));
-  // Подсказка после бездействия
-  const t0 = Date.now(); let hinted = false;
-  while (Date.now() - t0 < 16000 && !(hinted = await page.evaluate(() => __ny2027.S.hint))) await sleep(250);
-  const hintAt = (Date.now() - t0) / 1000;
-  check(`после ~12 с без движения подсвечена ближайшая развилка (${hintAt.toFixed(1)} с)`, hinted && hintAt > 11);
-  check('подсказка указывает на первую развилку A, а не на весь путь', await page.evaluate(() => __ny2027.S.walker.hintNode().node === 'A'));
-  await page.screenshot({ path: join(root, `tests/last-hint-${input}.png`) });
-  check('без ошибок JavaScript', errors.length === 0, errors.join('; '));
+    // --- Пауза
+    const hide = v => page.evaluate(v => { Object.defineProperty(document, 'hidden', { value: v, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, v);
+    await hide(true); check('сворачивание ставит на паузу', await page.evaluate(() => document.body.classList.contains('paused'))); await hide(false);
+    // --- Финал
+    await go('X');
+    check('линия дошла до 2027', (await st()).mode === 'finale');
+    check('финал: текст из плана', await until(() => !document.querySelector('#finale').hidden, null, 12000) && await page.evaluate(() =>
+      document.querySelector('#fin-title').textContent === 'Ну вот, теперь точно в 2027-м.' && document.querySelector('#fin-wish').textContent === 'С Новым годом!' &&
+      document.querySelector('#fin-body').textContent === 'Пусть новый год удивляет приятнее, чем этот лабиринт. А если маршрут снова изменится — рядом будут те, с кем и обходной путь хочется пройти.' && document.querySelector('#world').classList.contains('lit-city')));
+    await shot('finale');
+    await page.click('#again'); let s = await st();
+    check('«Пройти ещё раз» возвращает к началу', s.trail === 'S' && s.stage === 0 && s.mode === 'play' && await onScreen('S'));
+    // --- Подсказка: сам узел развилки, без направления
+    check('подсказка после ~12 с: кольцо на развилке A, без направления', await until(() => __ny2027.S.hint, null, 16000) && await page.evaluate(() => {
+      const g = document.querySelector('.hint'), c = g.querySelector('circle'); return g.children.length === 2 && !g.querySelector('path') && +c.getAttribute('cx') === __ny2027.NODES.A[0] && +c.getAttribute('cy') === __ny2027.NODES.A[1]; }));
+    check('без ошибок JavaScript', !errors.length, errors.join('; '));
+  } catch (e) { check('прогон завершился', false, e.message.split('\n')[0]); }
   await browser.close();
+  console.log(`\n${label}\n${log.join('\n')}`);
+  return [log.length, failed];
 }
 
+let results;
 try {
-  await run('Компьютер, мышь', { viewport: { width: 1280, height: 800 } }, 'mouse');
-  await run('Телефон, касание (iPhone 13)', { ...devices['iPhone 13'] }, 'touch');
-} finally {
-  server.kill();
-}
-console.log(`\nИтого: ${passed} пройдено, ${failed} провалено\n`);
-process.exit(failed ? 1 : 0);
+  results = await Promise.all([
+    run('Компьютер 1280×800, мышь', { viewport: { width: 1280, height: 800 } }, 'mouse'),
+    run('Телефон (iPhone 13), касание', { ...devices['iPhone 13'], deviceScaleFactor: 2 }, 'touch'),
+  ]);
+} finally { server.kill(); }
+const total = results.reduce((a, r) => a + r[0], 0), bad = results.reduce((a, r) => a + r[1], 0);
+console.log(`\nИтого: ${total - bad} пройдено, ${bad} провалено`);
+process.exit(bad ? 1 : 0);
