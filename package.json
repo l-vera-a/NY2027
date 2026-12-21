@@ -1,0 +1,11 @@
+{
+  "name": "ny2027",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node tools/serve.mjs 8027",
+    "verify": "node tests/verify.mjs",
+    "e2e": "node tests/e2e.mjs",
+    "test": "node tests/verify.mjs && node tests/e2e.mjs"
+  }
+}

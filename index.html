@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f1c36">
+<title>Ну что, в 2027?</title>
+<meta name="description" content="Маршрут построен. Но это не точно.">
+<link rel="preload" href="assets/splash.jpg" as="image">
+<link rel="stylesheet" href="game/style.css">
+</head>
+<body>
+<canvas id="snow" aria-hidden="true"></canvas>
+
+<main id="splash" class="screen splash">
+  <button class="sound-toggle" type="button" aria-pressed="true" aria-label="Звук"></button>
+  <header class="splash-head">
+    <h1 class="title">Ну что, в&nbsp;2027?</h1>
+    <div class="ornament" aria-hidden="true"><span></span>✦<span></span></div>
+    <p class="subtitle">Маршрут построен. Но это не точно.</p>
+  </header>
+  <div class="splash-art" aria-hidden="true"><img src="assets/splash.jpg" alt="" width="900" height="802"></div>
+  <button id="go" class="gold-btn" type="button">Пойти</button>
+</main>
+
+<main id="game" class="screen game" hidden>
+  <div class="topbar">
+    <div class="progress" aria-label="Перестройки лабиринта">
+      <i data-step="0"></i><i data-step="1"></i><i data-step="2"></i>
+    </div>
+    <button class="sound-toggle" type="button" aria-pressed="true" aria-label="Звук"></button>
+  </div>
+  <div class="toast-zone" aria-live="polite"><p id="toast"></p></div>
+  <div class="board" id="board">
+    <svg id="map" viewBox="0 0 760 1020" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Лабиринт от ворот 2026 к воротам 2027"></svg>
+  </div>
+</main>
+
+<section id="finale" class="finale" hidden aria-live="polite">
+  <div class="card">
+    <h2 id="fin-title"></h2>
+    <p id="fin-body"></p>
+    <p id="fin-wish" class="wish"></p>
+    <div class="actions">
+      <button id="again" class="ghost-btn" type="button">Пройти ещё раз</button>
+      <button id="share" class="gold-btn small" type="button">Поделиться</button>
+    </div>
+  </div>
+</section>
+
+<script type="module" src="game/app.js"></script>
+</body>
+</html>
