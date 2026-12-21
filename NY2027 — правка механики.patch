@@ -1,0 +1,279 @@
+--- a/game/app.js
++++ b/game/app.js
+@@ -1,6 +1,6 @@
+ import {
+   VIEW, NODES, START, EXIT, FIXED, CHOICES, DEAD, DEAD_ENDS, STAGES, EVENTS,
+-  DEAD_END_JOKES, FINALE, Walker, dist, lerp, solution,
++  DEAD_END_JOKES, FINALE, Walker, dist, lerp, solution, adjacency,
+ } from './maze.js';
+ import { SCENERY, RIVER, POND, BRIDGE } from './scenery.js';
+ import { sound } from './audio.js';
+@@ -96,9 +96,10 @@
+   // остальные — после дорожек, чтобы глубина читалась.
+   const sceneBack = el('g', {}, root);
+ 
+-  // Дорожки: тень, снежный бортик, брусчатка — общими слоями, чтобы стыки были чистыми.
++  // Постоянные дорожки. Сменные участки рисуем отдельными группами ниже:
++  // закрытый участок должен исчезать, а не выглядеть как ещё одна белая дорожка.
+   const entrance = [[NODES.S[0], NODES.S[1]], [NODES.S[0], 1040]]; // въезд из-под арки 2026 (декор)
+-  const allEdges = [...FIXED, ...DEAD, ...CHOICES.flat()];
++  const allEdges = [...FIXED, ...DEAD];
+   const layer = (stroke, width, extra = {}) => {
+     const g = el('g', { fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...extra }, root);
+     for (const [a, b] of allEdges) el('path', { d: seg(NODES[a], NODES[b]) }, g);
+@@ -109,6 +110,20 @@
+   layer('#eef3fa', 40);
+   layer('#aebdd3', 34);
+   layer('url(#cobble)', 27);
++
++  R.choice = CHOICES.map(() => ({}));
++  CHOICES.forEach((pair, i) => {
++    const road = el('g', { class: 'choice-road', opacity: 0 }, root);
++    for (const [color, width, extra] of [
++      ['#0e1930', 46, { opacity: '.55', transform: 'translate(0 4)' }],
++      ['#eef3fa', 40, {}], ['#aebdd3', 34, {}], ['url(#cobble)', 27, {}],
++    ]) {
++      const g = el('g', { fill: 'none', stroke: color, 'stroke-width': width,
++        'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...extra }, road);
++      for (const [a, b] of pair) el('path', { d: seg(NODES[a], NODES[b]) }, g);
++    }
++    R.choice[i].road = road;
++  });
+ 
+   // Тупики: сугроб в конце
+   const drifts = el('g', {}, root);
+@@ -133,19 +148,7 @@
+     R.bridge = inner;
+   }
+ 
+-  // Слои сменных участков: снег, огоньки, преграды
+-  R.choice = CHOICES.map(() => ({}));
+-  const snowG = el('g', {}, root);
+-  CHOICES.forEach((pair, i) => {
+-    const g = el('g', { class: 'snowcover', opacity: 0 }, snowG);
+-    for (const [a, b] of pair) {
+-      el('path', { d: seg(NODES[a], NODES[b]), stroke: '#e6edf7', 'stroke-width': 28, 'stroke-linecap': 'round', fill: 'none' }, g);
+-      el('path', { d: seg(NODES[a], NODES[b]), stroke: '#c3d0e3', 'stroke-width': 16, 'stroke-dasharray': '3 11', 'stroke-linecap': 'round', fill: 'none' }, g);
+-    }
+-    R.choice[i].snow = g;
+-  });
+-
+-  // Огоньки вдоль бортиков
++  // Огоньки вдоль открытых дорожек
+   const lightsStatic = el('g', { class: 'lights' }, root);
+   const addLights = (a, b, g) => {
+     const A = NODES[a], B = NODES[b], L = dist(A, B);
+@@ -322,15 +325,15 @@
+ const OPEN_TF = { gate: 'rotate(-88deg)', turn: 'rotate(200deg) scale(0)', fence: 'scale(0.05, 0)' };
+ function setChoice(i, open) {
+   const c = R.choice[i];
+-  c.snow.setAttribute('opacity', open ? 0 : 0.93);
++  c.road.setAttribute('opacity', open ? 1 : 0);
+   c.lights.classList.toggle('closed', false);
+-  c.lights.style.opacity = open ? '' : '.12';
++  c.lights.style.opacity = open ? '' : '0';
+   for (const b of c.barriers) {
+     b.style.transform = open ? OPEN_TF[c.kind] : 'none';
+     b.style.opacity = open && c.kind !== 'gate' ? 0 : 1;
+   }
+   if (i === 2) { // мост поворачивается вместе с дорожкой
+-    R.bridge.style.transform = open ? 'none' : 'rotate(90deg)';
++    R.bridge.style.opacity = open ? 1 : 0;
+     R.gap.setAttribute('opacity', open ? 0 : 1);
+   }
+ }
+@@ -390,6 +393,14 @@
+   S.hint = true;
+ }
+ function hideHint() { R.hint.setAttribute('opacity', 0); S.hint = false; }
++
++function showNewPassage(from, to) {
++  const a = NODES[from], b = NODES[to];
++  R.hintRing.setAttribute('cx', a[0]); R.hintRing.setAttribute('cy', a[1]);
++  R.hintDot.setAttribute('cx', a[0]); R.hintDot.setAttribute('cy', a[1]);
++  R.hintPath.setAttribute('d', seg(a, lerp(a, b, Math.min(0.48, 58 / dist(a, b)))));
++  R.hint.setAttribute('opacity', 1); S.hint = true;
++}
+ 
+ function endDrag() {
+   if (S.dragging && S.pid != null) { try { svg.releasePointerCapture(S.pid); } catch {} }
+@@ -418,7 +429,11 @@
+   board.classList.remove('shake'); void board.offsetWidth; board.classList.add('shake');
+   applyStage(w.stage, true);
+   if (ev.kind === 'turn') turnGhost();
+-  after(1500, () => { S.mode = 'play'; S.idle = 0; noteProgress(); render(); });
++  after(1500, () => {
++    S.mode = 'play'; S.idle = 0; noteProgress(); render();
++    showNewPassage(ev.node, ['Q', 'T', 'W'][k]);
++    after(2200, hideHint);
++  });
+ }
+ 
+ // «Повернулись дорожки»: светлый след новой дорожки поворачивается на место.
+@@ -449,7 +464,7 @@
+     }, () => {
+       paths.forEach(q => { q.removeAttribute('stroke-dasharray'); q.removeAttribute('stroke-dashoffset'); });
+       R.head.setAttribute('opacity', 1);
+-      S.walker.reset();               // состояние лабиринта сохраняется
++      S.walker.resetToCheckpoint();   // после перестройки не заставляем повторять весь путь
+       S.mode = 'play'; render();
+     });
+   });
+@@ -501,8 +516,21 @@
+ svg.addEventListener('pointerdown', e => {
+   if (S.mode !== 'play' || S.dragging) return;
+   const p = toMap(e), head = S.walker.head();
+-  // Продолжить можно только с конца линии: касание в другом месте ничего не делает.
+-  if (dist(p, head) > Math.max(36, pxToMap(30))) return;
++  if (dist(p, head) > Math.max(36, pxToMap(30))) {
++    // Альтернатива точному ведению пальца: нажать на соседнюю развилку.
++    // Дальше одного открытого ребра одно касание никогда не продвигает.
++    if (!S.walker.cur) {
++      const next = adjacency(S.walker.stage)[S.walker.last]
++        .filter(n => dist(p, NODES[n]) < Math.max(28, pxToMap(28)))
++        .sort((a, b) => dist(p, NODES[a]) - dist(p, NODES[b]))[0];
++      if (next) {
++        e.preventDefault();
++        S.walker.drag(head, NODES[next], onWalkEvent);
++        render();
++      }
++    }
++    return;
++  }
+   e.preventDefault();
+   S.dragging = true; S.pid = e.pointerId; S.last = head;
+   svg.setPointerCapture(e.pointerId); svg.classList.add('grab');
+@@ -537,6 +565,7 @@
+   $('#game').hidden = false;
+   S.mode = 'play'; S.idle = 0;
+   render();
++  toast('Веди линию или нажимай на соседнюю развилку', 3500);
+ });
+ $('#again').addEventListener('click', restart);
+ $('#share').addEventListener('click', async () => {
+--- a/game/maze.js
++++ b/game/maze.js
+@@ -113,6 +113,16 @@
+   constructor(stage = 0) { this.stage = stage; this.reset(); }
+ 
+   reset() { this.trail = [START]; this.cur = null; }
++
++  // Тупик стирает только текущий участок. После каждой перестройки игрок
++  // возвращается к последнему изменению, а не проводит весь путь заново.
++  resetToCheckpoint() {
++    if (this.stage === 0) { this.reset(); return; }
++    const checkpoint = EVENTS[this.stage - 1].node;
++    const path = solution(this.stage);
++    this.trail = path.slice(0, path.indexOf(checkpoint) + 1);
++    this.cur = null;
++  }
+ 
+   get last() { return this.trail[this.trail.length - 1]; }
+ 
+--- a/game/style.css
++++ b/game/style.css
+@@ -143,6 +143,7 @@
+ .lights { transition: opacity .9s ease; }
+ .closed .lights { opacity: .12; }
+ .snowcover { transition: opacity .6s ease; }
++.choice-road { transition: opacity .5s ease; pointer-events: none; }
+ .barrier { transition: transform .7s cubic-bezier(.3,1.5,.5,1), opacity .4s ease; transform-box: fill-box; }
+ .twinkle { animation: twinkle 2.6s ease-in-out infinite; }
+ @keyframes twinkle { 50% { opacity: .45; } }
+--- a/tests/verify.mjs
++++ b/tests/verify.mjs
+@@ -99,9 +99,13 @@
+ for (let s = 0; s < 4; s++) {
+   const deadHits = reachable(START, s).filter(([n, st]) => DEAD_ENDS.includes(n) && !deadSeen.has(n + st) && deadSeen.add(n + st));
+   for (const [n, st] of deadHits) {
+-    const after = reachable(START, st); // линия гаснет до входа, этап сохраняется
++    const w = new Walker(st);
++    w.resetToCheckpoint();
++    const checkpoint = st ? EVENTS[st - 1].node : START;
++    const after = reachable(checkpoint, st);
++    check(`тупик ${n} в состоянии ${st}: сброс к последней перестройке`, w.last === checkpoint);
+     check(`тупик ${n} в состоянии ${st}: после сброса выход достижим`, after.some(([m, s3]) => m === EXIT && s3 === 3));
+-    check(`тупик ${n} в состоянии ${st}: после сброса ровно один путь`, simplePaths(st).length === 1);
++    check(`тупик ${n} в состоянии ${st}: после сброса ровно один путь`, simplePaths(st, checkpoint, EXIT).length === 1);
+   }
+ }
+ const allDeadVisited = new Set(fromStart.filter(([n]) => DEAD_ENDS.includes(n)).map(([n]) => n));
+--- a/tests/e2e.mjs
++++ b/tests/e2e.mjs
+@@ -20,7 +20,7 @@
+ 
+ async function run(label, ctxOpts, input) {
+   console.log(`\n${label}`);
+-  const browser = await chromium.launch();
++  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+   const ctx = await browser.newContext(ctxOpts);
+   const page = await ctx.newPage();
+   const errors = [];
+@@ -57,6 +57,14 @@
+         prev = pts[i];
+       }
+       if (release) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
++    }
++  }
++  async function tapNode(node) {
++    const [x, y] = await scr(node);
++    if (input === 'mouse') await page.mouse.click(x, y);
++    else {
++      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
++      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+     }
+   }
+   // Резкий бросок одним событием (проверка «прыжка через стену»).
+@@ -99,8 +107,10 @@
+   let s = await st();
+   check('тупик: линия погасла до входа, состояние 0 сохранено', s.trail === 'S' && s.stage === 0, JSON.stringify(s));
+ 
+-  // Отпускание: линия остаётся
+-  await gesture(['S', 'A', 'B']);
++  // Можно выбрать соседнюю развилку одним касанием, затем продолжить линию.
++  await tapNode('A');
++  check('касание соседней развилки проводит линию по одному ребру', (await st()).trail === 'S-A');
++  await gesture(['A', 'B']);
+   check('после отпускания линия остаётся', (await st()).trail === 'S-A-B', (await st()).trail);
+   // Перестройка 1 — продолжаем с конца линии
+   await gesture(['B', 'D']);
+@@ -119,20 +129,24 @@
+   await gesture(['D', 'Q', 'M', 'm1']);
+   await sleep(2600); await waitPlay();
+   s = await st();
+-  check('тупик m1: сброс к входу, перестройка 1 сохранена', s.trail === 'S' && s.stage === 1, JSON.stringify(s));
++  check('тупик m1: сброс к калитке, перестройка 1 сохранена', s.trail === 'S-A-B-D' && s.stage === 1, JSON.stringify(s));
+   // До перестройки 2
+-  await gesture(['S', 'A', 'B', 'D', 'Q', 'M', 'F']);
++  await gesture(['D', 'Q', 'M', 'F']);
+   s = await st();
+   check('перестройка 2 (поворот) в точке F', s.stage === 2, JSON.stringify(s));
+   check('реплика поворота', (await toast()).includes('задним числом'), await toast());
+   await waitPlay();
++  check('после поворота закрытая дорожка исчезла, новая видна', await page.evaluate(() => {
++    const r = [...document.querySelectorAll('.choice-road')];
++    return r[2].getAttribute('opacity') === '0' && r[3].getAttribute('opacity') === '1';
++  }));
+   // Тупик f1
+   await gesture(['F', 'f1']);
+   await sleep(2600); await waitPlay();
+   s = await st();
+-  check('тупик f1: сброс, состояние 2 сохранено', s.trail === 'S' && s.stage === 2, JSON.stringify(s));
++  check('тупик f1: сброс к повороту, состояние 2 сохранено', s.trail === 'S-A-B-D-Q-M-F' && s.stage === 2, JSON.stringify(s));
+   // Старый путь через R закрыт
+-  await gesture(['S', 'A', 'B', 'D', 'Q', 'M', 'F', 'R']);
++  await gesture(['F', 'R']);
+   check('после поворота путь через мост R закрыт', !(await st()).trail.includes('R'), (await st()).trail);
+   await gesture(['F', 'T', 'N', 'H']);
+   s = await st();
+@@ -150,8 +164,8 @@
+   await gesture(['H', 'N', 'n1']);
+   await sleep(2600); await waitPlay();
+   s = await st();
+-  check('тупик n1: сброс, все три перестройки сохранены', s.trail === 'S' && s.stage === 3, JSON.stringify(s));
+-  await gesture(['S', 'A', 'B', 'D', 'Q', 'M', 'F', 'T', 'N', 'H', 'W', 'X']);
++  check('тупик n1: сброс к ограде, все три перестройки сохранены', s.trail === 'S-A-B-D-Q-M-F-T-N-H' && s.stage === 3, JSON.stringify(s));
++  await gesture(['H', 'W', 'X']);
+   check('линия дошла до 2027', (await st()).mode === 'finale');
+   await page.waitForSelector('#finale:not([hidden])', { timeout: 6000 }).catch(() => {});
+   const fin = await page.evaluate(() => [document.querySelector('#fin-title').textContent, document.querySelector('#fin-wish').textContent, document.querySelector('#fin-body').textContent]);
