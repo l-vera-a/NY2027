@@ -20,7 +20,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function run(label, ctxOpts, input) {
   console.log(`\n${label}`);
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   const ctx = await browser.newContext(ctxOpts);
   const page = await ctx.newPage();
   const errors = [];
@@ -57,6 +57,14 @@ async function run(label, ctxOpts, input) {
         prev = pts[i];
       }
       if (release) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    }
+  }
+  async function tapNode(node) {
+    const [x, y] = await scr(node);
+    if (input === 'mouse') await page.mouse.click(x, y);
+    else {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     }
   }
   // Резкий бросок одним событием (проверка «прыжка через стену»).
@@ -99,8 +107,10 @@ async function run(label, ctxOpts, input) {
   let s = await st();
   check('тупик: линия погасла до входа, состояние 0 сохранено', s.trail === 'S' && s.stage === 0, JSON.stringify(s));
 
-  // Отпускание: линия остаётся
-  await gesture(['S', 'A', 'B']);
+  // Можно выбрать соседнюю развилку одним касанием, затем продолжить линию.
+  await tapNode('A');
+  check('касание соседней развилки проводит линию по одному ребру', (await st()).trail === 'S-A');
+  await gesture(['A', 'B']);
   check('после отпускания линия остаётся', (await st()).trail === 'S-A-B', (await st()).trail);
   // Перестройка 1 — продолжаем с конца линии
   await gesture(['B', 'D']);
@@ -119,20 +129,24 @@ async function run(label, ctxOpts, input) {
   await gesture(['D', 'Q', 'M', 'm1']);
   await sleep(2600); await waitPlay();
   s = await st();
-  check('тупик m1: сброс к входу, перестройка 1 сохранена', s.trail === 'S' && s.stage === 1, JSON.stringify(s));
+  check('тупик m1: сброс к калитке, перестройка 1 сохранена', s.trail === 'S-A-B-D' && s.stage === 1, JSON.stringify(s));
   // До перестройки 2
-  await gesture(['S', 'A', 'B', 'D', 'Q', 'M', 'F']);
+  await gesture(['D', 'Q', 'M', 'F']);
   s = await st();
   check('перестройка 2 (поворот) в точке F', s.stage === 2, JSON.stringify(s));
   check('реплика поворота', (await toast()).includes('задним числом'), await toast());
   await waitPlay();
+  check('после поворота закрытая дорожка исчезла, новая видна', await page.evaluate(() => {
+    const r = [...document.querySelectorAll('.choice-road')];
+    return r[2].getAttribute('opacity') === '0' && r[3].getAttribute('opacity') === '1';
+  }));
   // Тупик f1
   await gesture(['F', 'f1']);
   await sleep(2600); await waitPlay();
   s = await st();
-  check('тупик f1: сброс, состояние 2 сохранено', s.trail === 'S' && s.stage === 2, JSON.stringify(s));
+  check('тупик f1: сброс к повороту, состояние 2 сохранено', s.trail === 'S-A-B-D-Q-M-F' && s.stage === 2, JSON.stringify(s));
   // Старый путь через R закрыт
-  await gesture(['S', 'A', 'B', 'D', 'Q', 'M', 'F', 'R']);
+  await gesture(['F', 'R']);
   check('после поворота путь через мост R закрыт', !(await st()).trail.includes('R'), (await st()).trail);
   await gesture(['F', 'T', 'N', 'H']);
   s = await st();
@@ -150,8 +164,17 @@ async function run(label, ctxOpts, input) {
   await gesture(['H', 'N', 'n1']);
   await sleep(2600); await waitPlay();
   s = await st();
-  check('тупик n1: сброс, все три перестройки сохранены', s.trail === 'S' && s.stage === 3, JSON.stringify(s));
-  await gesture(['S', 'A', 'B', 'D', 'Q', 'M', 'F', 'T', 'N', 'H', 'W', 'X']);
+  // Тупик n1 ответвляется до ограды (у N), поэтому линия гаснет до поворота F, а не вперёд до H.
+  check('тупик n1 (до ограды): сброс к повороту F, все три перестройки сохранены', s.trail === 'S-A-B-D-Q-M-F' && s.stage === 3, JSON.stringify(s));
+  // Касание, когда линия остановилась посреди дорожки
+  const [fx, fy] = await scr('F'), [tx, ty] = await scr('T');
+  await gesture(['@head', [(fx + tx) / 2, (fy + ty) / 2]]);
+  check('линия остановилась посреди дорожки F–T', (await st()).trail === 'S-A-B-D-Q-M-F');
+  await tapNode('T');
+  check('касание конца дорожки продолжает линию с середины', (await st()).trail === 'S-A-B-D-Q-M-F-T', (await st()).trail);
+  await tapNode('W');
+  check('касание дальнего узла (не соседа) ничего не делает', (await st()).trail === 'S-A-B-D-Q-M-F-T');
+  await gesture(['T', 'N', 'H', 'W', 'X']);
   check('линия дошла до 2027', (await st()).mode === 'finale');
   await page.waitForSelector('#finale:not([hidden])', { timeout: 6000 }).catch(() => {});
   const fin = await page.evaluate(() => [document.querySelector('#fin-title').textContent, document.querySelector('#fin-wish').textContent, document.querySelector('#fin-body').textContent]);

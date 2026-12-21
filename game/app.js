@@ -1,6 +1,6 @@
 import {
   VIEW, NODES, START, EXIT, FIXED, CHOICES, DEAD, DEAD_ENDS, STAGES, EVENTS,
-  DEAD_END_JOKES, FINALE, Walker, dist, lerp, solution,
+  DEAD_END_JOKES, FINALE, Walker, dist, lerp, solution, adjacency,
 } from './maze.js';
 import { SCENERY, RIVER, POND, BRIDGE } from './scenery.js';
 import { sound } from './audio.js';
@@ -96,14 +96,21 @@ function buildMap() {
   // остальные — после дорожек, чтобы глубина читалась.
   const sceneBack = el('g', {}, root);
 
-  // Дорожки: тень, снежный бортик, брусчатка — общими слоями, чтобы стыки были чистыми.
+  // Дорожки: тень, снежный бортик, бордюр, брусчатка — общими слоями, чтобы стыки
+  // на развилках были чистыми. Сменный участок в каждом слое — своя подгруппа:
+  // закрытый участок исчезает целиком (все четыре подгруппы), открытый сливается
+  // с постоянными дорожками без шва.
   const entrance = [[NODES.S[0], NODES.S[1]], [NODES.S[0], 1040]]; // въезд из-под арки 2026 (декор)
-  const allEdges = [...FIXED, ...DEAD, ...CHOICES.flat()];
+  R.choice = CHOICES.map(() => ({ road: [] }));
   const layer = (stroke, width, extra = {}) => {
     const g = el('g', { fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...extra }, root);
-    for (const [a, b] of allEdges) el('path', { d: seg(NODES[a], NODES[b]) }, g);
+    for (const [a, b] of [...FIXED, ...DEAD]) el('path', { d: seg(NODES[a], NODES[b]) }, g);
     el('path', { d: seg(...entrance) }, g);
-    return g;
+    CHOICES.forEach((pair, i) => {
+      const sub = el('g', { class: 'choice-road', opacity: 0 }, g);
+      for (const [a, b] of pair) el('path', { d: seg(NODES[a], NODES[b]) }, sub);
+      R.choice[i].road.push(sub);
+    });
   };
   layer('#0e1930', 46, { opacity: '.55', transform: 'translate(0 4)' });
   layer('#eef3fa', 40);
@@ -133,19 +140,7 @@ function buildMap() {
     R.bridge = inner;
   }
 
-  // Слои сменных участков: снег, огоньки, преграды
-  R.choice = CHOICES.map(() => ({}));
-  const snowG = el('g', {}, root);
-  CHOICES.forEach((pair, i) => {
-    const g = el('g', { class: 'snowcover', opacity: 0 }, snowG);
-    for (const [a, b] of pair) {
-      el('path', { d: seg(NODES[a], NODES[b]), stroke: '#e6edf7', 'stroke-width': 28, 'stroke-linecap': 'round', fill: 'none' }, g);
-      el('path', { d: seg(NODES[a], NODES[b]), stroke: '#c3d0e3', 'stroke-width': 16, 'stroke-dasharray': '3 11', 'stroke-linecap': 'round', fill: 'none' }, g);
-    }
-    R.choice[i].snow = g;
-  });
-
-  // Огоньки вдоль бортиков
+  // Огоньки вдоль открытых дорожек
   const lightsStatic = el('g', { class: 'lights' }, root);
   const addLights = (a, b, g) => {
     const A = NODES[a], B = NODES[b], L = dist(A, B);
@@ -171,7 +166,9 @@ function buildMap() {
     const kind = EVENTS[Math.floor(i / 2)].kind;
     const ends = [[pair[0][0], pair[0][1]], [pair[1][1], pair[1][0]]];
     R.choice[i].barriers = ends.map(([from, to]) => {
-      const A = NODES[from], B = NODES[to], p = lerp(A, B, 34 / dist(A, B));
+      // 22 ед. от узла — сразу за бортиком открытой дорожки: калитка/ограда стоит
+      // в устье закрытого прохода, а не посреди снега, где дорожки уже нет.
+      const A = NODES[from], B = NODES[to], p = lerp(A, B, 22 / dist(A, B));
       const g = el('g', { transform: `translate(${p[0].toFixed(1)} ${p[1].toFixed(1)}) rotate(${angle(A, B).toFixed(1)})` }, barrierG);
       return drawBarrier(kind, g);
     });
@@ -206,6 +203,7 @@ function buildMap() {
   R.inner = el('path', { stroke: '#fff5d6', 'stroke-width': 3.2 }, line);
   R.runner = el('path', { stroke: '#ffffff', 'stroke-width': 9, opacity: 0, filter: 'url(#glow-strong)' }, line);
   R.ghost = el('g', { opacity: 0, fill: 'none', stroke: '#fff3c8', 'stroke-width': 24, 'stroke-linecap': 'round', filter: 'url(#soft)' }, root);
+  R.taps = el('g', { fill: '#fff1c4', filter: 'url(#glow)' }, root);
   R.headRing = el('circle', { r: 18, fill: 'none', stroke: '#ffe2a0', 'stroke-width': 3, class: 'head-ring' }, root);
   R.head = el('circle', { r: 8.5, fill: '#fff6dc', filter: 'url(#glow-strong)' }, root);
 }
@@ -322,15 +320,15 @@ function drawGate2027() {
 const OPEN_TF = { gate: 'rotate(-88deg)', turn: 'rotate(200deg) scale(0)', fence: 'scale(0.05, 0)' };
 function setChoice(i, open) {
   const c = R.choice[i];
-  c.snow.setAttribute('opacity', open ? 0 : 0.93);
+  c.road.forEach(g => g.setAttribute('opacity', open ? 1 : 0));
   c.lights.classList.toggle('closed', false);
-  c.lights.style.opacity = open ? '' : '.12';
+  c.lights.style.opacity = open ? '' : '0';
   for (const b of c.barriers) {
     b.style.transform = open ? OPEN_TF[c.kind] : 'none';
     b.style.opacity = open && c.kind !== 'gate' ? 0 : 1;
   }
   if (i === 2) { // мост поворачивается вместе с дорожкой
-    R.bridge.style.transform = open ? 'none' : 'rotate(90deg)';
+    R.bridge.style.opacity = open ? 1 : 0;
     R.gap.setAttribute('opacity', open ? 0 : 1);
   }
 }
@@ -358,6 +356,16 @@ function render() {
   R.head.setAttribute('cx', hx); R.head.setAttribute('cy', hy);
   R.headRing.setAttribute('cx', hx); R.headRing.setAttribute('cy', hy);
   R.headRing.style.display = S.mode === 'play' && !S.dragging ? '' : 'none';
+  // Светлые точки у узлов, куда можно нажать: все открытые направления
+  // одинаково, включая тупики, — правильный путь они не выдают.
+  R.taps.replaceChildren();
+  if (S.mode === 'play' && !S.dragging) {
+    const w = S.walker, prev = w.trail[w.trail.length - 2];
+    for (const n of tapTargets()) {
+      if (w.cur ? n === w.last : n === prev) continue; // назад — без точки, но касание работает
+      el('circle', { cx: NODES[n][0], cy: NODES[n][1], r: 5, class: 'tap-dot' }, R.taps);
+    }
+  }
 }
 
 let toastTimer = null;
@@ -391,6 +399,14 @@ function showHint() {
 }
 function hideHint() { R.hint.setAttribute('opacity', 0); S.hint = false; }
 
+function showNewPassage(from, to) {
+  const a = NODES[from], b = NODES[to];
+  R.hintRing.setAttribute('cx', a[0]); R.hintRing.setAttribute('cy', a[1]);
+  R.hintDot.setAttribute('cx', a[0]); R.hintDot.setAttribute('cy', a[1]);
+  R.hintPath.setAttribute('d', seg(a, lerp(a, b, Math.min(0.48, 58 / dist(a, b)))));
+  R.hint.setAttribute('opacity', 1); S.hint = true;
+}
+
 function endDrag() {
   if (S.dragging && S.pid != null) { try { svg.releasePointerCapture(S.pid); } catch {} }
   S.dragging = false; S.pid = null; svg.classList.remove('grab');
@@ -418,7 +434,12 @@ function rebuild() {
   board.classList.remove('shake'); void board.offsetWidth; board.classList.add('shake');
   applyStage(w.stage, true);
   if (ev.kind === 'turn') turnGhost();
-  after(1500, () => { S.mode = 'play'; S.idle = 0; noteProgress(); render(); });
+  after(1500, () => {
+    S.mode = 'play'; S.idle = 0; noteProgress(); render();
+    const opened = STAGES[k + 1].find(i => !STAGES[k].includes(i));
+    showNewPassage(...CHOICES[opened][0]);
+    after(2200, hideHint);
+  });
 }
 
 // «Повернулись дорожки»: светлый след новой дорожки поворачивается на место.
@@ -440,16 +461,18 @@ function deadEnd() {
   sound.fx('deadend');
   after(1300, () => {
     const L = R.core.getTotalLength();
+    const target = S.walker.checkpointTrail();
+    const Lc = target.slice(1).reduce((sum, n, i) => sum + dist(NODES[target[i]], NODES[n]), 0);
     const paths = [R.halo, R.core, R.inner];
     paths.forEach(p => p.setAttribute('stroke-dasharray', `${L} ${L + 10}`));
-    tween(Math.min(900, 300 + L * 0.6), p => {
-      const off = (L * p).toFixed(1);
-      paths.forEach(q => q.setAttribute('stroke-dashoffset', off));
-      R.head.setAttribute('opacity', 1 - p);
+    tween(Math.min(900, 300 + (L - Lc) * 0.6), p => {
+      const shown = L - (L - Lc) * p;
+      paths.forEach(q => q.setAttribute('stroke-dashoffset', (L - shown).toFixed(1)));
+      const pt = R.core.getPointAtLength(shown);
+      R.head.setAttribute('cx', pt.x); R.head.setAttribute('cy', pt.y);
     }, () => {
       paths.forEach(q => { q.removeAttribute('stroke-dasharray'); q.removeAttribute('stroke-dashoffset'); });
-      R.head.setAttribute('opacity', 1);
-      S.walker.reset();               // состояние лабиринта сохраняется
+      S.walker.resetToCheckpoint();   // до последней пройденной перестройки, не вперёд
       S.mode = 'play'; render();
     });
   });
@@ -498,11 +521,29 @@ function toMap(e) {
 }
 const pxToMap = px => px / svg.getScreenCTM().a;
 
+// Узлы, до которых можно дойти одним касанием: соседи по открытым дорожкам,
+// а если линия остановилась посреди дорожки — два конца этой дорожки.
+function tapTargets() {
+  const w = S.walker;
+  return w.cur ? [w.last, w.cur.to] : adjacency(w.stage)[w.last];
+}
+
 svg.addEventListener('pointerdown', e => {
   if (S.mode !== 'play' || S.dragging) return;
   const p = toMap(e), head = S.walker.head();
-  // Продолжить можно только с конца линии: касание в другом месте ничего не делает.
-  if (dist(p, head) > Math.max(36, pxToMap(30))) return;
+  if (dist(p, head) > Math.max(36, pxToMap(30))) {
+    // Альтернатива точному ведению пальца: нажать на соседнюю развилку.
+    // Дальше одного открытого ребра одно касание никогда не продвигает.
+    const next = tapTargets()
+      .filter(n => dist(p, NODES[n]) < Math.max(28, pxToMap(28)))
+      .sort((a, b) => dist(p, NODES[a]) - dist(p, NODES[b]))[0];
+    if (next) {
+      e.preventDefault();
+      S.walker.drag(head, NODES[next], onWalkEvent);
+      render();
+    }
+    return;
+  }
   e.preventDefault();
   S.dragging = true; S.pid = e.pointerId; S.last = head;
   svg.setPointerCapture(e.pointerId); svg.classList.add('grab');
@@ -537,6 +578,7 @@ $('#go').addEventListener('click', () => {
   $('#game').hidden = false;
   S.mode = 'play'; S.idle = 0;
   render();
+  toast('Веди линию — или нажимай на светлые точки впереди', 3500);
 });
 $('#again').addEventListener('click', restart);
 $('#share').addEventListener('click', async () => {

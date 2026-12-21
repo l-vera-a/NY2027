@@ -99,9 +99,22 @@ const deadSeen = new Set();
 for (let s = 0; s < 4; s++) {
   const deadHits = reachable(START, s).filter(([n, st]) => DEAD_ENDS.includes(n) && !deadSeen.has(n + st) && deadSeen.add(n + st));
   for (const [n, st] of deadHits) {
-    const after = reachable(START, st); // линия гаснет до входа, этап сохраняется
+    // Линия игрока в момент тупика — единственный путь от входа до этого тупика.
+    const [toDead] = simplePaths(st, START, n);
+    const w = new Walker(st); w.trail = toDead.slice();
+    w.resetToCheckpoint();
+    const sol = simplePaths(st)[0];
+    const fork = toDead[toDead.length - 2];            // откуда игрок свернул в тупик
+    const passed = EVENTS.slice(0, st).map(e => e.node).filter(x => toDead.includes(x));
+    const expected = passed.length ? passed[passed.length - 1] : START;
+    const isPrefix = w.trail.every((x, i) => sol[i] === x);
+    check(`тупик ${n} в состоянии ${st}: линия гаснет до ${expected === START ? 'входа' : 'точки ' + expected}`,
+      w.last === expected && isPrefix, w.trail.join('-'));
+    check(`тупик ${n} в состоянии ${st}: сброс не переносит линию вперёд`, sol.indexOf(w.last) <= sol.indexOf(fork));
+    const after = reachable(w.last, st);
     check(`тупик ${n} в состоянии ${st}: после сброса выход достижим`, after.some(([m, s3]) => m === EXIT && s3 === 3));
-    check(`тупик ${n} в состоянии ${st}: после сброса ровно один путь`, simplePaths(st).length === 1);
+    check(`тупик ${n} в состоянии ${st}: ровно один путь от точки сброса и от 2026`,
+      simplePaths(st, w.last, EXIT).length === 1 && simplePaths(st).length === 1);
   }
 }
 const allDeadVisited = new Set(fromStart.filter(([n]) => DEAD_ENDS.includes(n)).map(([n]) => n));

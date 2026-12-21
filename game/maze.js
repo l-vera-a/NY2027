@@ -114,6 +114,24 @@ export class Walker {
 
   reset() { this.trail = [START]; this.cur = null; }
 
+  // Тупик стирает только текущий участок: линия гаснет до последней точки
+  // перестройки, которую она ещё проходит. Если игрок вернулся назад за эту
+  // точку и свернул в тупик раньше неё, линия гаснет до предыдущей точки
+  // (или до входа) — сброс никогда не переносит линию вперёд.
+  checkpointTrail() {
+    const path = solution(this.stage);
+    let common = 0;
+    while (common < this.trail.length && this.trail[common] === path[common]) common++;
+    let end = 1; // только вход
+    for (let k = 0; k < this.stage; k++) {
+      const i = path.indexOf(EVENTS[k].node);
+      if (i >= 0 && i < common) end = i + 1;
+    }
+    return path.slice(0, end);
+  }
+
+  resetToCheckpoint() { this.trail = this.checkpointTrail(); this.cur = null; }
+
   get last() { return this.trail[this.trail.length - 1]; }
 
   head() {

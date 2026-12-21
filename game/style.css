@@ -143,6 +143,9 @@ body {
 .lights { transition: opacity .9s ease; }
 .closed .lights { opacity: .12; }
 .snowcover { transition: opacity .6s ease; }
+.choice-road { transition: opacity .5s ease; pointer-events: none; }
+.tap-dot { animation: tapdot 1.8s ease-in-out infinite; }
+@keyframes tapdot { 50% { opacity: .35; } }
 .barrier { transition: transform .7s cubic-bezier(.3,1.5,.5,1), opacity .4s ease; transform-box: fill-box; }
 .twinkle { animation: twinkle 2.6s ease-in-out infinite; }
 @keyframes twinkle { 50% { opacity: .45; } }
