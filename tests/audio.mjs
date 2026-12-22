@@ -82,8 +82,8 @@ async function playthrough() {
       await g.tap(a); await sleep(1500);
       check('пока игрок стоит в тупике и дрожит пальцем, звук не повторяется', await added('fail') === 1);
     }
-    await g.press('#retry');
-    if (round === 1) { await g.go(leaf); check('снова пришёл в тупик — звук снова один раз', await added('fail') === 2); await g.press('#retry'); }
+    await g.press('#retry'); await sleep(350); await g.go(fork);
+    if (round === 1) { await g.go(leaf); check('снова пришёл в тупик — звук снова один раз', await added('fail') === 2); await g.press('#retry'); await sleep(350); await g.go(fork); }
     for (let k = 0; k < 3; k++) {
       const [from, to] = TRIGGERS[k];
       await g.go(from); await sleep(500);

@@ -31,11 +31,13 @@ const whole = page => page.evaluate(() => {
 });
 
 // how: 'tap' — только нажатия, 'draw' — ведение с неровной рукой, 'mix' — попеременно
-async function play(label, name, opts, how) {
+async function play(label, name, opts, how, wide) {
   const { check, done } = report(label);
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
     const ctx = await browser.newContext(opts), page = await ctx.newPage(), errors = [];
+    // Georgia в Windows и на Mac шире здешней замены: одни прогоны идут с обычным шрифтом, другие — с широким
+    if (wide) await page.addInitScript(() => addEventListener('DOMContentLoaded', () => document.documentElement.style.setProperty('--serif', '"DejaVu Serif"')));
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(URL_);
     const cdp = opts.hasTouch ? await ctx.newCDPSession(page) : null;
@@ -148,9 +150,11 @@ async function play(label, name, opts, how) {
           await shot(`${k + 1}n`);
           const b1 = await button('#retry'), s2 = await st();
           check(`район ${k + 1}: тупик ${leaf} — шутка, кнопка «Попробую ещё раз» ${b1.w}×${b1.h}`, joke.test(said) && s1.last === leaf && s2.trail === s1.trail && s2.stage === k && !s2.dots.length && b1.ok && b1.text === 'Попробую ещё раз', JSON.stringify([s2, b1]));
-          await press('#retry'); await sleep(350); const s3 = await st(), home = [START, 'a31', 'b31'][k];
-          check(`район ${k + 1}: линия погасла до ${home}, перестройки сохранились, можно идти`, s3.last === home && s1.trail.startsWith(s3.trail) && s3.stage === k && s3.mode === 'play' && await says('#note-text') === '' && await pathOpen(), JSON.stringify(s3));
-          await sleep(800); check(`район ${k + 1}: погасший хвост убран`, await page.evaluate(() => !document.querySelector('.ghost')));
+          await press('#retry'); await sleep(350); const s3 = await st();
+          check(`район ${k + 1}: линия осталась в тупике, управление вернулось`, s3.trail === s1.trail && s3.stage === k && s3.mode === 'play' && await says('#note-text') === '', JSON.stringify(s3));
+          const h = await scr('@head'), q = mix(h, await scr(prev), .2); await down(h); for (const m of [q, h, q, h]) await move(m); await up(); await sleep(300);
+          check(`район ${k + 1}: дрожание пальца плашку снова не открывает`, await says('#note-text') === '' && (await st()).mode === 'play');
+          await go(fork); check(`район ${k + 1}: игрок сам вернулся к развилке ${fork}`, (await st()).last === fork);
         }
         await go(from); await sleep(400); let s = await st();
         check(`перестройка ${k + 1}: у закрывающегося участка (${from}) ещё ничего не началось`, s.last === from && s.stage === k && s.mode === 'play', JSON.stringify(s));
@@ -208,7 +212,7 @@ async function play(label, name, opts, how) {
       // Поворот телефона при открытом окне: плашка переезжает к новому концу линии и работает
       await go('a43'); await sleep(550); await page.setViewportSize({ width: 740, height: 360 }); await until(() => __ny2027.VIEW.mode === 'wide'); await sleep(300);
       check('поворот при открытой плашке: она цела и целиком в поле', await says('#note-text') !== '' && (await button('#retry')).ok && await page.evaluate(() => { const r = document.querySelector('#note').getBoundingClientRect(), g = document.querySelector('#stage').getBoundingClientRect(); return r.left >= g.left && r.right <= g.right && r.top >= g.top && r.bottom <= g.bottom; }));
-      await shot('turn'); await press('#retry'); check('и линия сбрасывается', (await st()).trail === START);
+      await shot('turn'); await press('#retry'); check('и линия остаётся в тупике', (await st()).last === 'a43');
       await page.setViewportSize(opts.viewport); await until(() => __ny2027.VIEW.mode === 'tall'); await sleep(300);
       await go(TRIGGERS[0][0]); await tapAt(mix(await scr(TRIGGERS[0][0]), await scr(TRIGGERS[0][1]), .8)); await sleep(550);
       await page.setViewportSize({ width: 740, height: 360 }); await until(() => __ny2027.VIEW.mode === 'wide'); await sleep(300);
@@ -227,6 +231,44 @@ async function play(label, name, opts, how) {
 }
 const log2 = (check, t) => check(`— ${t} —`, true);
 
+// Все надписи на кнопках, плашках и карточках помещаются — с обычным и с широким шрифтом
+async function texts(wide) {
+  const { check, done } = report(`Надписи, шрифт ${wide ? 'широкий' : 'обычный'}`);
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  await Promise.all([[320, 568], [390, 664], [740, 360], [1280, 800], [1920, 1080]].map(async ([w, h]) => {
+    try {
+      const page = await browser.newPage({ viewport: { width: w, height: h } }), bad = []; let seen = 0;
+      await page.goto(URL_);
+      if (wide) await page.evaluate(() => document.documentElement.style.setProperty('--serif', '"DejaVu Serif"'));
+      // У каждой видимой надписи: текст внутри своей рамки, рамка на экране
+      const look = async where => { const r = await page.evaluate(() => { const out = []; let n = 0;
+        for (const b of document.querySelectorAll('button, #note p, .event-card p, .card h2, .card p')) {
+          const r = b.getBoundingClientRect(), css = getComputedStyle(b); if (!r.width || css.visibility !== 'visible' || !b.textContent.trim()) continue; n++;
+          const t = document.createRange(); t.selectNodeContents(b); const q = t.getBoundingClientRect(), box = b.closest('.note, .event-card, .card')?.getBoundingClientRect() || { left: 0, top: 0, right: innerWidth, bottom: innerHeight }, pad = b.tagName === 'BUTTON' ? 8 : -1;
+          if (q.left < r.left + pad || q.right > r.right - pad || r.left < box.left || r.right > box.right || r.top < box.top || r.bottom > box.bottom || box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) out.push(b.textContent.slice(0, 24) + ` текст ${Math.round(q.width)} в ${Math.round(r.width)}`);
+        } return { out, n }; }); seen += r.n; bad.push(...r.out.map(x => `${where}: ${x}`)); };
+      await look('заставка');
+      if (await page.evaluate(() => { const t = document.createRange(); t.selectNodeContents(document.querySelector('.title')); const a = t.getBoundingClientRect(), b = document.querySelector('#splash .sound-toggle').getBoundingClientRect(); return a.left < 0 || a.right > innerWidth || (a.right > b.left && a.top + 4 < b.bottom); })) bad.push('заголовок заставки задевает край или кнопку звука'); await page.click('#go');
+      const at = (stage, trail, to) => page.evaluate(([stage, trail, to]) => { const S = __ny2027.S; S.walker.stage = stage; S.walker.trail = trail; S.walker.cur = null; const a = __ny2027.toScreen('@head'), b = __ny2027.toScreen(to); return [a[0] + (b[0] - a[0]) * .85, a[1] + (b[1] - a[1]) * .85]; }, [stage, trail, to]);
+      const open = async (q, p) => { await page.mouse.click(...p); await page.waitForSelector(q + '.show'); await sleep(600); };
+      for (const [i, leaf] of ['a00', 'a70', 'b10', 'c60'].entries()) {
+        const t = simplePaths(0, START, leaf)[0]; await open('#dead', await at(0, t.slice(0, -1), leaf)); await look(`тупик ${i + 1}`);
+        if (wide && !i) await page.screenshot({ path: join(root, `tests/last-wide-${w}.png`) });
+        await page.click('#retry'); await page.waitForSelector('#dead', { state: 'hidden' });
+      }
+      for (let k = 0; k < 3; k++) {
+        const t = simplePaths(k, START, TRIGGERS[k][0])[0]; await open('#event', await at(k, t, TRIGGERS[k][1])); await look(`карточка ${k + 1}`);
+        await page.click('#onward'); await page.waitForFunction(() => __ny2027.S.mode === 'play');
+      }
+      const t = solution(3); await page.mouse.click(...await at(3, t.slice(0, -1), EXIT)); await page.waitForSelector('#finale:not([hidden])'); await sleep(1000); await look('поздравление');
+      await page.evaluate(() => { document.querySelector('#fin-more').hidden = true; document.querySelector('#fin-end').hidden = false; }); await look('финальный экран');
+      await page.evaluate(() => { document.querySelector('#finale').hidden = true; document.querySelector('#film').hidden = false; document.querySelector('#film-play').hidden = false; }); await look('видео');
+      check(`${w}×${h}: все надписи (${seen}) помещаются`, !bad.length && seen > 20, bad.join('; '));
+    } catch (e) { check(`${w}×${h}: прогон завершился`, false, e.message.split('\n')[0]); }
+  }));
+  await browser.close(); return done();
+}
+
 async function sizes() {
   const { check, done } = report('Поле целиком в окнах разных размеров');
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
@@ -240,15 +282,18 @@ async function sizes() {
 }
 
 const phone = (width, height) => ({ viewport: { width, height }, screen: { width, height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+// Можно запустить часть: node tests/e2e.mjs play | texts
+const part = process.argv[2];
 let results;
 try {
-  results = await Promise.all([
-    play('Телефон 320×568, только нажатия', '320', phone(320, 568), 'tap'),
+  results = part === 'texts' ? [] : await Promise.all([
+    play('Телефон 320×568, только нажатия', '320', phone(320, 568), 'tap', true),
     play('Телефон 360×640, только ведение неровной рукой', '360', phone(360, 640), 'draw'),
     play('Телефон 390×664, ведение и нажатия', '390', phone(390, 664), 'mix'),
-    play('Компьютер 1280×800, мышь', 'pc', { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }, 'mix'),
+    play('Компьютер 1280×800, мышь', 'pc', { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }, 'mix', true),
     sizes(),
   ]);
+  if (part !== 'play') results.push(...await Promise.all([texts(false), texts(true)]));
 } finally { server.kill(); }
 const total = results.reduce((a, r) => a + r[0], 0), bad = results.reduce((a, r) => a + r[1], 0);
 console.log(`\nИтого: ${total - bad} пройдено, ${bad} провалено`);
