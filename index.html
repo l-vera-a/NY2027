@@ -7,15 +7,15 @@
 <title>Ну что, в 2027?</title>
 <meta name="description" content="Маршрут построен. Но это не точно.">
 <link rel="preload" href="assets/splash.jpg" as="image">
-<link rel="stylesheet" href="game/style.css?v=52cd9e55">
+<link rel="stylesheet" href="game/style.css?v=1d3c5963">
 <!-- версии проставляет tools/stamp.mjs -->
 <script type="importmap">
 {
   "imports": {
-    "./game/app.js": "./game/app.js?v=0f30fcd4",
+    "./game/app.js": "./game/app.js?v=af7319b6",
     "./game/audio.js": "./game/audio.js?v=42078f29",
     "./game/film.js": "./game/film.js?v=9b637ab5",
-    "./game/maze.js": "./game/maze.js?v=b528b137",
+    "./game/maze.js": "./game/maze.js?v=a2554ada",
     "./game/scene.js": "./game/scene.js?v=6b62c091",
     "./game/scenery.js": "./game/scenery.js?v=06ca50e0"
   }
@@ -48,8 +48,12 @@
     <div id="stage" class="stage">
       <svg id="world" aria-hidden="true"></svg>
       <svg id="map" role="img" aria-label="Лабиринт от ворот 2026 к воротам 2027"></svg>
-      <p id="note" class="note" role="status"></p>
-      <div id="event" class="event" role="status"><p id="event-text"></p></div>
+      <div id="dead" class="ask dead" role="alertdialog" aria-describedby="note-text">
+        <div id="note" class="note"><p id="note-text"></p><button id="retry" class="gold-btn small" type="button">Попробую ещё раз</button></div>
+      </div>
+      <div id="event" class="ask event" role="alertdialog" aria-describedby="event-text">
+        <div class="event-card"><p id="event-text"></p><button id="onward" class="gold-btn small" type="button">Идём дальше</button></div>
+      </div>
     </div>
   </div>
 </main>
@@ -59,7 +63,10 @@
     <h2 id="fin-title"></h2>
     <p id="fin-body"></p>
     <p id="fin-wish" class="wish"></p>
-    <div class="actions" hidden>
+    <div id="fin-more" class="actions">
+      <button id="more" class="gold-btn small" type="button">А ещё...</button>
+    </div>
+    <div id="fin-end" class="actions" hidden>
       <button id="again" class="ghost-btn" type="button">Пройти ещё раз</button>
       <button id="share" class="gold-btn small" type="button">Поделиться</button>
     </div>
@@ -73,6 +80,6 @@
   </div>
 </section>
 
-<script type="module" src="game/app.js?v=0f30fcd4"></script>
+<script type="module" src="game/app.js?v=af7319b6"></script>
 </body>
 </html>
