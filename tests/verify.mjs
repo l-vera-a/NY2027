@@ -109,16 +109,6 @@ for (let s = 0; s < 4; s++) {
     check(`закрытый отрезок ${s.v}–${s.u} непроходим`, !(q.cur?.to === s.u) && q.last !== s.u);
   }
 }
-// Сброс из тупика
-for (let s = 0; s < 4; s++) {
-  let bad = 0, homes = new Set();
-  for (const n of names.filter(n => isDeadEnd(s, n))) {
-    const w = new Walker(s), trail = simplePaths(s, START, n)[0]; w.trail = trail.slice();
-    const gone = w.rewind(); homes.add(w.last);
-    if (w.cur || gone[0] !== w.last || gone.at(-1) !== n || w.trail.join() !== trail.slice(0, w.trail.length).join() || w.stage !== s || simplePaths(s, w.last).length !== 1) bad++;
-  }
-  check(`состояние ${s}: из любого тупика линия гаснет назад до ${[...homes].join(', ')}, перестройки остаются, путь к выходу один`, !bad && homes.has(START) && homes.size === s + 1, String(bad));
-}
 // Точки выбора и нажатия на всех состояниях и во всех узлах
 for (let s = 0; s < 4; s++) {
   const adj = adjacency(s), bad = { dots: 0, tap: 0 }; let forks = 0;

@@ -53,7 +53,7 @@ const S = {
   mode: 'splash',            // splash | play | frozen | finale
   walker: new Walker(0),
   dragging: false, pid: null, last: null, walking: false,
-  best: 0, idle: 0, hint: false, joke: 0, asking: null,
+  best: 0, idle: 0, hint: false, joke: 0, asking: null, deadAt: null,
 };
 const HINT_AFTER = 12000;
 
@@ -98,6 +98,7 @@ function render() {
   const d = poly(pts.length > 1 ? pts : [pts[0], pts[0]]);
   R.line.forEach(p => p.setAttribute('d', d));
   drawHead();
+  if (S.deadAt && dist(S.walker.head(), NODES[S.deadAt]) > 45) S.deadAt = null;   // ушли из тупика
   const ready = S.mode === 'play' && !S.dragging && !S.walking;
   R.headRing.style.display = ready ? '' : 'none';
   // Светлые точки — только при настоящем выборе: по одной на каждую улицу
@@ -175,12 +176,9 @@ function deadEnd() {
   placeNote(); ask('dead', $('#retry'));
   sound.fx('deadend');
 }
-// «Попробую ещё раз»: линия гаснет до точки сброса, перестройки остаются.
+// «Попробую ещё раз»: линия остаётся в тупике, игрок возвращается к развилке сам.
 $('#retry').addEventListener('click', () => {
   if (!answered('dead')) return;
-  const gone = S.walker.rewind().map(n => NODES[n]);
-  const ghost = el('path', { d: poly(gone), fill: 'none', stroke: '#ffd98a', 'stroke-width': 12, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', class: 'ghost' }, R.line[0].parentNode);
-  tween(700, p => ghost.setAttribute('opacity', (.8 * (1 - p)).toFixed(2)), () => ghost.remove());
   S.mode = 'play'; S.idle = 0; render();
 });
 
@@ -212,7 +210,8 @@ function onWalkEvent(e) {
   if (e.type === 'attempt') { rebuild(); return false; }   // шаг на участок, который сейчас закроется
   const n = e.node, w = S.walker;
   if (n === EXIT) { finale(); return false; }
-  if (isDeadEnd(w.stage, n)) { deadEnd(); return false; }
+  // Дрожание пальца у тупика второй раз плашку не открывает: сначала надо из него уйти.
+  if (isDeadEnd(w.stage, n) && S.deadAt !== n) { S.deadAt = n; deadEnd(); return false; }
   noteProgress();
   return true;
 }
@@ -305,7 +304,7 @@ function restart() {
   world.classList.remove('lit-city');
   R.flash.replaceChildren();
   S.walker = new Walker(0);
-  Object.assign(S, { mode: 'play', best: 0, idle: 0, joke: 0, walking: false });
+  Object.assign(S, { mode: 'play', best: 0, idle: 0, joke: 0, walking: false, deadAt: null });
   hideHint(); applyStage(0); layout();
 }
 
