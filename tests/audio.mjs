@@ -100,6 +100,8 @@ async function playthrough() {
     check(`проход ${round}: колокольчики не раньше поздравления`, await added('bells') === 0);
     await g.until(() => !document.querySelector('#finale').hidden); await sleep(300);
     check(`проход ${round}: колокольчики один раз вместе с карточкой финала`, await added('bells') === 1 && (await g.log()).at(-1).fin);
+    await g.page.evaluate(() => { document.querySelector('#film video').playbackRate = 6; });
+    await g.until(() => !document.querySelector('#finale .actions').hidden, null, 30000);
     await g.page.tap('#again'); await sleep(450);
     check(`проход ${round}: «Пройти ещё раз» — колокольчики стихли, музыка не прервалась и не удвоилась`, !!(await g.log()).filter(e => e.name === 'bells').at(-1).ended && await g.count('music') === 1 && await g.state() === 'running');
   }

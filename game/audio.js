@@ -25,6 +25,7 @@ class Sound {
     this.enabled = localStorage.getItem(STORE) !== 'off';
     this.started = false;
     this.hidden = document.hidden;
+    this.held = false;    // идёт мультфильм: музыка и эффекты ждут
     this.listeners = new Set();
     this.files = {};      // имя → обещание с байтами файла
     this.buffers = {};    // имя → готовый звук
@@ -49,7 +50,10 @@ class Sound {
 
   setHidden(h) { this.hidden = h; this.sync(); }
 
-  get audible() { return this.enabled && this.started && !this.hidden; }
+  // Уступить звук мультфильму и вернуться к музыке с того же места.
+  hold(on) { this.held = on; if (on) this.stopFx(null, true); this.sync(); }
+
+  get audible() { return this.enabled && this.started && !this.hidden && !this.held; }
 
   // Скачать файлы заранее; звучать они при этом не могут.
   load() {

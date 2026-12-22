@@ -166,6 +166,9 @@ async function play(label, name, opts, how) {
       check('финал: текст из плана', await until(() => !document.querySelector('#finale').hidden, null, 12000) && await page.evaluate(() =>
         document.querySelector('#fin-title').textContent === 'Ну вот, теперь точно в 2027-м.' && document.querySelector('#fin-wish').textContent === 'С Новым годом!' &&
         document.querySelector('#fin-body').textContent === 'Пусть новый год удивляет приятнее, чем этот лабиринт. А если маршрут снова изменится — рядом будут те, с кем и обходной путь хочется пройти.'));
+      check('финал: сначала поздравление без кнопок', await page.evaluate(() => document.querySelector('#finale .actions').hidden));
+      await page.evaluate(() => { document.querySelector('#film video').playbackRate = 6; });   // в своём темпе — tests/finale.mjs
+      check('финал: после мультфильма — карточка с кнопками', await until(() => !document.querySelector('#finale').hidden && !document.querySelector('#finale .actions').hidden, null, 30000));
       await sleep(1000);
       check('финал: карточка, текст и обе кнопки целиком на экране, шрифт не мельче 18 px', await page.evaluate(() => ['.card', '#fin-title', '#fin-body', '#fin-wish', '#again', '#share'].every(q => { const r = document.querySelector(q).getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }) && parseFloat(getComputedStyle(document.querySelector('#fin-body')).fontSize) >= 18));
       if (first) await shot('finale');
