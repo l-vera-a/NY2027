@@ -19,7 +19,7 @@ python -m http.server 8027
 
 ```bash
 node tests/verify.mjs   # карта и правила: 115 проверок
-node tests/e2e.mjs      # три телефона (320, 360, 390 px) и компьютер, 227 проверок, около минуты (нужен Playwright;
+node tests/e2e.mjs      # три телефона (320, 360, 390 px) и компьютер, 283 проверки, около минуты (нужен Playwright;
                         # свой Chromium можно указать в CHROMIUM_PATH)
 ```
 

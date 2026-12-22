@@ -25,7 +25,9 @@ export function buildWorld(svg) {
       <stop offset=".5" stop-color="#24426a"/><stop offset=".7" stop-color="#2b4369"/><stop offset="1" stop-color="#354a6e"/>
     </linearGradient>
     <radialGradient id="warm"><stop offset="0" stop-color="#ffcf76" stop-opacity=".55"/><stop offset="1" stop-color="#ffcf76" stop-opacity="0"/></radialGradient>
-    <radialGradient id="portal" cx=".5" cy=".75" r=".7"><stop offset="0" stop-color="#fff6d6"/><stop offset=".45" stop-color="#ffd27a"/><stop offset="1" stop-color="#c77b2b" stop-opacity=".2"/></radialGradient>
+    <radialGradient id="coral"><stop offset="0" stop-color="#ff7a63" stop-opacity=".95"/><stop offset=".45" stop-color="#ff5a4d" stop-opacity=".55"/><stop offset="1" stop-color="#ff5a4d" stop-opacity="0"/></radialGradient>
+    <radialGradient id="teal"><stop offset="0" stop-color="#5ffff0" stop-opacity=".95"/><stop offset=".45" stop-color="#19e3d6" stop-opacity=".55"/><stop offset="1" stop-color="#19e3d6" stop-opacity="0"/></radialGradient>
+    <radialGradient id="portal" cx=".5" cy=".75" r=".7"><stop offset="0" stop-color="#f2fffd"/><stop offset=".45" stop-color="#58f5e6"/><stop offset="1" stop-color="#0fa79d" stop-opacity=".3"/></radialGradient>
     <pattern id="cobble" width="16" height="14" patternUnits="userSpaceOnUse">
       <rect width="16" height="14" fill="#6f655f"/>
       <rect x=".8" y=".8" width="7" height="5.6" rx="2.4" fill="#8f8379"/><rect x="8.8" y=".8" width="6.4" height="5.6" rx="2.4" fill="#83786f"/>
@@ -97,7 +99,7 @@ export function buildWorld(svg) {
   }
   for (const [x, y] of D.lamps) drawLamp(x, y, svg);
   for (const o of [...D.things].sort((p, q) => p.y - q.y)) drawThing(o, svg);
-  for (const g of D.gates) drawGate(svg, g.x, g.y, g.year, g.portal);
+  for (const g of D.gates) { drawGate(svg, g); drawLabel(svg, g); }
 }
 
 const HIDDEN = { gate: 'rotate(-88deg)', turn: 'rotate(200deg) scale(0)', fence: 'scale(.05, 0)' };
@@ -120,7 +122,9 @@ export function setBarrier(i, on) {
 export function turnRoad(i, p) {
   const r = R.swap[i], s = SWAPS[i], [x, y] = NODES[s.u];
   show(r.old, false); show(r.now, true); show(r.stub, true);
-  r.now.forEach(g => g.setAttribute('transform', `rotate(${(swing(s) * (1 - p)).toFixed(2)} ${x} ${y})`));
+  const turn = `rotate(${(swing(s) * (1 - p)).toFixed(2)} ${x} ${y})`;
+  r.now.forEach(g => g.setAttribute('transform', turn));
+  return turn;
 }
 
 function drawBarrier(kind, g) {
@@ -203,12 +207,16 @@ function drawThing(o, parent) {
 }
 
 
+// Вход и выход: коралловый и бирюзовый, чтобы не спорить с золотой линией.
+const PAINT = { coral: { edge: '#ff7a63', fill: '#ff6a55', ink: '#2b0d0a' }, teal: { edge: '#3ff2e2', fill: '#2fe6d8', ink: '#04302f' } };
+
 // Ворота: y — верх пролёта, пролёт 74 единицы высотой.
-function drawGate(svg, x, y, year, portal = false) {
+function drawGate(svg, { x, y, year, color, portal }) {
+  const paint = PAINT[color];
   const g = el('g', { transform: `translate(${x} ${y}) scale(.8)` }, svg);
-  const glow = el('circle', { cx: 0, cy: 26, r: 95, fill: 'url(#warm)', opacity: '.7', class: 'gate-glow' }, g);
+  el('circle', { cx: 0, cy: 20, r: 135, fill: `url(#${color})`, class: 'gate-glow' }, g);
   if (portal) el('path', { d: 'M-21 58V4Q0-20 21 4V58Z', fill: 'url(#portal)' }, g);
-  const stone = { fill: '#b9a487', stroke: '#6d5a45', 'stroke-width': 1.5 };
+  const stone = { fill: '#b9a487', stroke: paint.edge, 'stroke-width': 2.5 };
   for (const px of [-35, 21]) {
     el('rect', { x: px, y: 0, width: 14, height: 58, rx: 2, ...stone }, g);
     el('rect', { x: px - 2, y: -4, width: 18, height: 6, rx: 3, fill: '#f2f6fb' }, g);
@@ -218,5 +226,10 @@ function drawGate(svg, x, y, year, portal = false) {
   el('rect', { x: -22, y: -34, width: 44, height: 18, rx: 5, fill: '#efe3c9', stroke: '#8a7458', 'stroke-width': 1.5 }, g);
   el('text', { x: 0, y: -20, 'text-anchor': 'middle', 'font-family': 'Georgia, serif', 'font-weight': 700, 'font-size': 14, fill: '#4a3420' }, g).textContent = year;
   for (const px of [-28, 28]) { el('circle', { cx: px, cy: 16, r: 11, fill: 'url(#warm)' }, g); el('circle', { cx: px, cy: 16, r: 4, fill: '#ffe4a6' }, g); }
-  return glow;
+}
+
+function drawLabel(svg, { text, color, label: l }) {
+  const paint = PAINT[color], g = el('g', { class: 'gate-label', 'data-color': color }, svg);
+  el('rect', { x: l.x - l.w / 2, y: l.y - l.h / 2, width: l.w, height: l.h, rx: l.h / 2, fill: paint.fill, stroke: '#fff', 'stroke-width': l.h * .05 }, g);
+  el('text', { x: l.x, y: l.y + l.size * .35, 'text-anchor': 'middle', 'font-family': 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', 'font-weight': 800, 'font-size': l.size, fill: paint.ink }, g).textContent = text;
 }

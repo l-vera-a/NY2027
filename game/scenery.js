@@ -60,6 +60,7 @@ export function buildScenery() {
     if (x < o.r || x > VIEW.w - o.r || y < TOP[type] * s || y > VIEW.h - 24 * s) return false;
     if (!clear(o) || nearRiver([x, y], o.r) || nearRiver([x, y - TOP[type] * s], 0)) return false;
     if (gates.some(g => Math.abs(x - g.x) < 40 + o.r && y > g.y - 45 - o.r * .5 && y - TOP[type] * s < g.y + 55)) return false;
+    if (gates.some(({ label: l }) => Math.abs(x - l.x) < l.w / 2 + o.r + 4 && y + 24 * s > l.y - l.h / 2 - 4 && y - TOP[type] * s < l.y + l.h / 2 + 4)) return false;
     if (sweep.some(([a, b]) => segDist([x, y], a, b) < o.r * .8 + 18)) return false;
     if (forks.some(f => dist(f, [x, y]) < o.r * .8 + 38 || dist(f, [x, y - TOP[type] * s]) < 34)) return false;
     if (barriers.some(b => dist(b.p, [x, y]) < o.r + 18)) return false;
@@ -80,6 +81,7 @@ export function buildScenery() {
     if (i % 4) return;
     const A = NODES[a], B = NODES[b], L = dist(A, B), m = lerp(A, B, .5);
     const p = [m[0] - (B[1] - A[1]) / L * 30, m[1] + (B[0] - A[0]) / L * 30];
+    if (gates.some(({ label: l }) => Math.abs(p[0] - l.x) < l.w / 2 + 14 && Math.abs(p[1] - 6 - l.y) < l.h / 2 + 18)) return;
     if (roadDist(p) > 27 && !nearRiver(p, 10) && !things.some(q => dist([q.x, q.y], p) < q.r + 9) && !sweep.some(([x, y]) => segDist(p, x, y) < 26) && !barriers.some(q => dist(q.p, p) < 26)) lamps.push(p);
   });
   return { things, lamps, barriers, river, bridge: { p: tall ? [rv.at[0], wave(rv.at[0])] : [wave(rv.at[1]), rv.at[1]], angle: rv.angle }, gates };
@@ -88,7 +90,11 @@ export function buildScenery() {
 // Ворота: x — середина, y — верх пролёта (высота пролёта 46), road — подъезд.
 function gatePlaces() {
   const [sx, sy] = NODES[START], [ex, ey] = NODES[EXIT];
+  // Подпись: x, y — середина плашки; size — кегль в единицах карты (на телефоне 320 px это 12,5 px).
+  const start = { year: '2026', color: 'coral', text: 'СТАРТ · 2026' }, finish = { year: '2027', color: 'teal', text: 'ФИНИШ · 2027', portal: true };
   return VIEW.mode === 'tall'
-    ? [{ x: sx, y: sy + 50, year: '2026', road: [[sx, sy], [sx, VIEW.h + 30]] }, { x: ex, y: ey - 48, year: '2027', portal: true, road: null }]
-    : [{ x: sx - 52, y: sy - 38, year: '2026', road: [[sx, sy], [-30, sy]] }, { x: ex + 52, y: ey - 38, year: '2027', portal: true, road: [[ex, ey], [ex + 52, ey]] }];
+    ? [{ ...start, x: sx, y: sy + 50, road: [[sx, sy], [sx, VIEW.h + 30]], label: { x: sx + 198, y: VIEW.h - 34, w: 290, h: 50, size: 34 } },
+       { ...finish, x: ex, y: ey - 48, road: null, label: { x: ex + 206, y: 33, w: 306, h: 50, size: 34 } }]
+    : [{ ...start, x: sx - 52, y: sy - 38, road: [[sx, sy], [-30, sy]], label: { x: 88, y: sy + 44, w: 162, h: 34, size: 19 } },
+       { ...finish, x: ex + 52, y: ey - 38, road: [[ex, ey], [ex + 52, ey]], label: { x: Math.min(ex + 111, VIEW.w - 90), y: ey + 55, w: 170, h: 34, size: 19 } }];
 }

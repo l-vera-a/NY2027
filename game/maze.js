@@ -72,7 +72,7 @@ export const VIEW = { w: 0, h: 0, mode: '', step: 0 };
 export const NODES = {};
 const NAMES = [...new Set(BASE.flat())];
 const GAP = 25;                                    // добавка между районами: там река и ряд ёлок
-const TALL = { w: 848, min: 1250, max: 1700 }, WIDE = { w: 1350, h: 730 };
+const TALL = { w: 848, min: 1250, max: 1700 }, WIDE = { w: 1452, h: 730 };   // справа место под подпись финиша
 const shift = (n, salt) => {                      // лёгкая неровность, чтобы улицы не были сеткой
   let h = salt; for (const c of n) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
   return ((h >>> 8) % 1000) / 1000 * 18 - 9;
