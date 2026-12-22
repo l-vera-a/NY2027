@@ -4,6 +4,7 @@ import {
 } from './maze.js';
 import { buildWorld, setStage, setBarrier, turnRoad, el, seg, poly } from './scene.js';
 import { sound } from './audio.js';
+import * as film from './film.js';
 
 const $ = s => document.querySelector(s);
 
@@ -230,6 +231,7 @@ function turnRoads(k, ev) {
       arms[j].forEach(a => a.setAttribute('transform', turn));
     }), () => {
       setStage(k + 1); markProgress(k + 1);
+      if (k > 0) film.prepare();                  // впереди последний район — пора качать мультфильм
       tween(1500, pulse, () => {                  // 3. что открылось
         tween(700, p => { R.veil.setAttribute('opacity', (.6 * (1 - p)).toFixed(2)); R.flash.setAttribute('opacity', (1 - p).toFixed(2)); }, () => R.flash.replaceChildren());
         S.mode = 'play'; S.idle = 0; noteProgress(); layout();
@@ -239,6 +241,7 @@ function turnRoads(k, ev) {
 }
 
 // ---------------- Финал ----------------
+const GREETING_MS = 4000;
 function finale() {
   S.mode = 'finale'; endDrag(); hideHint(); hideNote();
   const L = R.core.getTotalLength();
@@ -249,19 +252,30 @@ function finale() {
   }, () => {
     R.runner.setAttribute('opacity', 0);
     world.classList.add('lit-city');
-    after(1300, () => {
+    after(1300, () => {                           // 1. поздравление без кнопок
       $('#fin-title').textContent = FINALE.title;
       $('#fin-body').textContent = FINALE.body;
       $('#fin-wish').textContent = FINALE.wish;
+      $('#finale .actions').hidden = true;
       $('#finale').hidden = false;
       sound.fx('bells');
-      $('#again').focus({ preventScroll: true });
+      after(GREETING_MS - 400, () => sound.stopFx());   // колокольчики стихают, а не обрываются
+      after(GREETING_MS, () => {                  // 2. мультфильм: музыка ждёт
+        $('#finale').hidden = true;
+        sound.hold(true);
+        film.play(() => {                         // 3. финальный экран
+          $('#finale .actions').hidden = false;
+          $('#finale').hidden = false;
+          sound.hold(false);
+          $('#again').focus({ preventScroll: true });
+        });
+      });
     });
   });
 }
 
 function restart() {
-  clearClock(); sound.stopFx();
+  clearClock(); film.stop(); sound.stopFx(); sound.hold(false);
   $('#finale').hidden = true;
   $('#toast').classList.remove('show'); $('#event').classList.remove('show'); hideNote();
   R.veil.setAttribute('opacity', 0);
@@ -341,6 +355,7 @@ for (const type of ['pointercancel', 'lostpointercapture']) {
 // ---------------- Экраны, звук, пауза ----------------
 const toggles = document.querySelectorAll('.sound-toggle');
 toggles.forEach(b => b.addEventListener('click', () => sound.toggle()));
+sound.onChange(on => film.setMuted(!on));
 sound.onChange(on => toggles.forEach(b => {
   b.setAttribute('aria-pressed', String(on));
   b.setAttribute('aria-label', on ? 'Выключить звук' : 'Включить звук');
@@ -356,20 +371,20 @@ $('#go').addEventListener('click', () => {
 });
 $('#again').addEventListener('click', restart);
 $('#share').addEventListener('click', async () => {
-  const data = { title: 'Ну что, в 2027?', text: 'Маршрут построен. Но это не точно.', url: location.href.split('#')[0] };
-  const btn = $('#share'), label = btn.textContent;
-  try {
-    if (navigator.share) { await navigator.share(data); return; }
-    await navigator.clipboard.writeText(data.url);
-    btn.textContent = 'Ссылка скопирована';
-  } catch { btn.textContent = data.url; }
-  setTimeout(() => { btn.textContent = label; }, 2200);
+  const data = { title: 'Ну что, в 2027?', text: 'Маршрут построен. Но это не точно.', url: location.origin + location.pathname };
+  const btn = $('#share'), say = text => { btn.textContent = text; setTimeout(() => { btn.textContent = 'Поделиться'; }, 2200); };
+  if (navigator.share) {
+    try { await navigator.share(data); return; }
+    catch (e) { if (e.name === 'AbortError') return; }   // передумали делиться; иначе — копируем
+  }
+  try { await navigator.clipboard.writeText(data.url); say('Ссылка скопирована'); }
+  catch { say(data.url); }
 });
 
 document.addEventListener('visibilitychange', () => {
   paused = document.hidden;
   document.body.classList.toggle('paused', paused);
-  sound.setHidden(paused);
+  sound.setHidden(paused); film.setHidden(paused);
   if (paused) endDrag();
 });
 
