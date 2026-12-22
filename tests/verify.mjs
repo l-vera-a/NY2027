@@ -1,188 +1,133 @@
-// Автопроверка логики лабиринта: node tests/verify.mjs
+// Автопроверка карты и правил: node tests/verify.mjs
 import {
-  NODES, START, EXIT, CHOICES, STAGES, EVENTS, DEAD_ENDS, ALL_EDGES,
-  simplePaths, adjacency, openEdges, Walker, dist,
+  NODES, START, EXIT, VIEW, CHOICES, EVENTS, DEAD_ENDS, ALL_EDGES, FALSE_BRANCHES, DISTRICTS,
+  simplePaths, adjacency, openEdges, solution, Walker, dist, lerp, viewSize, clampCamera, inView, eventOf, isOldPassage,
 } from '../game/maze.js';
-import { SCENERY, RIVER, POND } from '../game/scenery.js';
+import { SCENERY, BARRIERS, LAMPS, BRIDGES, clear, roadDist, segDist } from '../game/scenery.js';
 
 let failed = 0, passed = 0;
 function check(name, ok, detail = '') {
-  if (ok) { passed++; console.log('  ✓ ' + name); }
-  else { failed++; console.log('  ✗ ' + name + (detail ? ' — ' + detail : '')); }
+  if (ok) passed++; else failed++;
+  console.log(`  ${ok ? '✓' : '✗'} ${name}${!ok && detail ? ' — ' + detail : ''}`);
 }
-const k = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
+const P = n => NODES[n];
+const key = ([a, b]) => [a, b].sort().join('|');
+const nodesOf = branch => [branch[0][0], ...branch.map(e => e[1])];
+const branches = [...FALSE_BRANCHES, ...CHOICES.filter((_, i) => i % 3 === 2)];
+const stagesOf = leaf => [0, 1, 2, 3].filter(s => adjacency(s)[leaf].length);
 
-console.log('\n1. В каждом состоянии ровно один путь 2026 → 2027');
+console.log('\n1. Один путь 2026 → 2027 в каждом состоянии, колец нет');
 for (let s = 0; s < 4; s++) {
-  const p = simplePaths(s);
-  check(`состояние ${s}: путей ${p.length}`, p.length === 1, p.map(x => x.join('-')).join(' / '));
-  if (p.length === 1) console.log('      ' + p[0].join(' → '));
-}
-
-console.log('\n2. Каждое состояние — дерево (нет колец, все развилки кроме пути — тупики)');
-for (let s = 0; s < 4; s++) {
-  const adj = adjacency(s), seen = new Set([START]), q = [START];
-  while (q.length) { const n = q.shift(); for (const m of adj[n]) if (!seen.has(m)) { seen.add(m); q.push(m); } }
-  const edges = openEdges(s).filter(([a, b]) => seen.has(a) && seen.has(b)).length;
-  check(`состояние ${s}: рёбер ${edges}, узлов ${seen.size}`, edges === seen.size - 1);
+  const p = simplePaths(s), adj = adjacency(s);
+  check(`состояние ${s}: путей ${p.length}`, p.length === 1);
+  const seen = new Set([START]), q = [START];
+  while (q.length) for (const m of adj[q.shift()]) if (!seen.has(m)) { seen.add(m); q.push(m); }
+  check(`состояние ${s}: все открытые дорожки связаны и образуют дерево`,
+    openEdges(s).length === seen.size - 1 && openEdges(s).every(e => e.every(n => seen.has(n))));
   const leaves = [...seen].filter(n => adj[n].length === 1 && n !== START && n !== EXIT);
-  check(`состояние ${s}: все листья — 5 тупиков`, leaves.length === 5 && leaves.every(n => DEAD_ENDS.includes(n)), leaves.join(','));
+  check(`состояние ${s}: единственные концы — тупики ложных ветвей (${leaves.length})`, leaves.every(n => DEAD_ENDS.includes(n)));
 }
 
-// Модель игры: состояние = (узел, этап). Переход по открытому ребру;
-// прибытие в узел события текущего этапа переводит на следующий этап.
-function step(node, stage, next) {
-  let st = stage;
-  if (st < 3 && EVENTS[st].node === next) st++;
-  return [next, st];
-}
-function reachable(from, stage) {
-  const seen = new Set([from + '@' + stage]), q = [[from, stage]], res = [];
-  while (q.length) {
-    const [n, s] = q.shift(); res.push([n, s]);
-    if (n === EXIT || DEAD_ENDS.includes(n)) continue; // финал / тупик со сбросом
-    for (const m of adjacency(s)[n]) {
-      const [m2, s2] = step(n, s, m), id = m2 + '@' + s2;
-      if (!seen.has(id)) { seen.add(id); q.push([m2, s2]); }
-    }
+console.log('\n2. Районы и развилки');
+const sol3 = solution(3);
+DISTRICTS.forEach((d, k) => {
+  const part = sol3.slice(sol3.indexOf(d.from), sol3.indexOf(d.to) + 1);
+  const forks = part.filter(n => adjacency(3)[n].length >= 3);
+  check(`район ${k + 1} «${d.name}»: содержательных развилок ${forks.length} (2–3)`, forks.join() === d.forks.join() && forks.length >= 2 && forks.length <= 3, forks.join());
+  check(`район ${k + 1}: лежит выше предыдущего`, P(d.to)[1] < P(d.from)[1]);
+});
+
+console.log('\n3. Ложные ветви: 2–3 поворота, тупик не виден от развилки');
+const screens = { 'телефон 390×540': [390, 540], 'телефон 360×440': [360, 440], 'высокий телефон 430×760': [430, 760], 'планшет 768×850': [768, 850], 'компьютер 1280×640': [1280, 640] };
+for (const b of branches) {
+  const n = nodesOf(b), fork = n[0], leaf = n.at(-1);
+  let turns = 0;
+  for (let i = 1; i < n.length - 1; i++) {
+    const [a, c, e] = [P(n[i - 1]), P(n[i]), P(n[i + 1])];
+    let q = Math.abs(Math.atan2(e[1] - c[1], e[0] - c[0]) - Math.atan2(c[1] - a[1], c[0] - a[0])) * 180 / Math.PI;
+    if (q > 180) q = 360 - q;
+    if (q >= 25) turns++;
   }
-  return res;
+  check(`${fork} → ${leaf}: поворотов ${turns}`, turns >= 2 && turns <= 3);
+  const bad = Object.entries(screens).filter(([, sz]) => { const v = viewSize(...sz); return inView([P(leaf)[0], P(leaf)[1] - 10], clampCamera(P(fork), v), v); });
+  check(`${fork} → ${leaf}: конца не видно от развилки ни на одном экране`, !bad.length, bad.map(x => x[0]).join());
 }
 
-console.log('\n3. Все три перестройки обязательны и идут по порядку');
-for (let s = 0; s < 3; s++) {
-  const paths = simplePaths(s);
-  check(`в состоянии ${s} любой путь к выходу проходит точку ${s + 1} (${EVENTS[s].node})`,
-    paths.every(p => p.includes(EVENTS[s].node)));
-  // путь до точки события в состоянии s не содержит других точек событий впереди
-  const toEvt = simplePaths(s, START, EVENTS[s].node);
-  check(`точка ${s + 1} достижима в состоянии ${s} единственным путём`, toEvt.length === 1);
-}
-const fromStart = reachable(START, 0);
-const exits = fromStart.filter(([n]) => n === EXIT);
-check('выход достижим только после трёх перестроек', exits.length > 0 && exits.every(([, s]) => s === 3),
-  exits.map(([, s]) => s).join(','));
-// Удаление любой точки события делает выход недостижимым.
-for (let e = 0; e < 3; e++) {
-  const seen = new Set(), q = [[START, 0]];
-  let ok = false;
-  while (q.length) {
-    const [n, s] = q.shift();
-    if (n === EXIT) { ok = true; break; }
-    for (const m of adjacency(s)[n]) {
-      if (m === EVENTS[e].node) continue;
-      const [m2, s2] = step(n, s, m), id = m2 + '@' + s2;
-      if (!seen.has(id)) { seen.add(id); q.push([m2, s2]); }
-    }
-  }
-  check(`без точки ${e + 1} до 2027 не дойти`, !ok);
+console.log('\n4. Перестройки: обязательны, по порядку, не выдают ответ');
+for (let k = 0; k < 3; k++) {
+  const mine = CHOICES.map((_, i) => i).filter(i => eventOf(i) === k), node = EVENTS[k].node;
+  check(`точка ${k + 1} (${node}) лежит на любом пути к выходу`, simplePaths(k).every(p => p.includes(node)));
+  const before = new Set(openEdges(k).map(key)), after = new Set(openEdges(k + 1).map(key));
+  const [prefix] = simplePaths(k, START, node);
+  check(`перестройка ${k + 1}: пройденный путь остаётся открытым`, prefix.slice(1).every((n, i) => after.has(key([prefix[i], n]))));
+  const opened = [...after].filter(e => !before.has(e));
+  const mouths = opened.filter(e => e.split('|').includes(node));
+  const right = solution(k + 1)[solution(k + 1).indexOf(node) + 1];
+  check(`перестройка ${k + 1}: у развилки открываются два прохода, верный и ложный`, mouths.length === 2 && mouths.some(e => e.split('|').includes(right)));
+  check(`перестройка ${k + 1}: закрывается весь старый проход и только он`, [...before].filter(e => !after.has(e)).join() === CHOICES[mine[0]].map(key).join());
 }
 
-console.log('\n4. Перестройка меняет только дорожки впереди; пройденное не перекрывается');
-for (let s = 0; s < 3; s++) {
-  const before = new Set(openEdges(s).map(([a, b]) => k(a, b)));
-  const after = new Set(openEdges(s + 1).map(([a, b]) => k(a, b)));
-  const closed = [...before].filter(x => !after.has(x));
-  const [prefix] = simplePaths(s, START, EVENTS[s].node);
-  const prefixEdges = prefix.slice(1).map((n, i) => k(prefix[i], n));
-  check(`перестройка ${s + 1}: закрытые ${closed.join(', ')} не на пройденном пути`,
-    prefixEdges.every(e => after.has(e)) && closed.every(e => !prefixEdges.includes(e)));
-  // Все рёбра, открытые раньше на пути игрока (любые пройденные участки), остаются
-  const [solBefore] = simplePaths(s);
-  const evIdx = solBefore.indexOf(EVENTS[s].node);
-  const walked = solBefore.slice(1, evIdx + 1).map((n, i) => k(solBefore[i], n));
-  check(`перестройка ${s + 1}: путь до точки ${s + 1} остаётся открытым`, walked.every(e => after.has(e)));
+console.log('\n5. Ни один переход не выглядит закрытым с обеих сторон');
+CHOICES.forEach((c, i) => {
+  const n = BARRIERS.filter(b => b.choice === i).length;
+  check(`проход ${nodesOf(c).join('-')}: преград ${n}`, n === (isOldPassage(i) ? 1 : 0));
+});
+for (const b of BARRIERS) {
+  const k = eventOf(b.choice), fork = CHOICES[b.choice][0][0], a = b.angle * Math.PI / 180;
+  check(`преграда ${k + 1} стоит у развилки ${fork}`, dist(b.p, P(fork)) < 80);
+  let min = Infinity;
+  for (let s = k + 1; s < 4; s++) for (const [x, y] of openEdges(s)) for (const t of [-26, 0, 26])
+    min = Math.min(min, segDist([b.p[0] - Math.sin(a) * t, b.p[1] + Math.cos(a) * t], P(x), P(y)));
+  check(`преграда ${k + 1} не задевает открытые дорожки (${min.toFixed(0)} > 20)`, min > 20);
 }
 
-console.log('\n5. Сброс из любого тупика: игру можно закончить');
-const deadSeen = new Set();
-for (let s = 0; s < 4; s++) {
-  const deadHits = reachable(START, s).filter(([n, st]) => DEAD_ENDS.includes(n) && !deadSeen.has(n + st) && deadSeen.add(n + st));
-  for (const [n, st] of deadHits) {
-    // Линия игрока в момент тупика — единственный путь от входа до этого тупика.
-    const [toDead] = simplePaths(st, START, n);
-    const w = new Walker(st); w.trail = toDead.slice();
-    w.resetToCheckpoint();
-    const sol = simplePaths(st)[0];
-    const fork = toDead[toDead.length - 2];            // откуда игрок свернул в тупик
-    const passed = EVENTS.slice(0, st).map(e => e.node).filter(x => toDead.includes(x));
-    const expected = passed.length ? passed[passed.length - 1] : START;
-    const isPrefix = w.trail.every((x, i) => sol[i] === x);
-    check(`тупик ${n} в состоянии ${st}: линия гаснет до ${expected === START ? 'входа' : 'точки ' + expected}`,
-      w.last === expected && isPrefix, w.trail.join('-'));
-    check(`тупик ${n} в состоянии ${st}: сброс не переносит линию вперёд`, sol.indexOf(w.last) <= sol.indexOf(fork));
-    const after = reachable(w.last, st);
-    check(`тупик ${n} в состоянии ${st}: после сброса выход достижим`, after.some(([m, s3]) => m === EXIT && s3 === 3));
-    check(`тупик ${n} в состоянии ${st}: ровно один путь от точки сброса и от 2026`,
-      simplePaths(st, w.last, EXIT).length === 1 && simplePaths(st).length === 1);
-  }
-}
-const allDeadVisited = new Set(fromStart.filter(([n]) => DEAD_ENDS.includes(n)).map(([n]) => n));
-check('все 5 тупиков реально достижимы', allDeadVisited.size === 5, [...allDeadVisited].join(','));
-
-console.log('\n6. Ход линии: только по дорожкам, без прыжков через стены');
-{
-  const w = new Walker(0);
-  // Прямой бросок из S через пустое поле к Q (минуя дорожки) — не должен продвинуть линию.
-  w.drag(NODES.S, NODES.Q, () => true);
-  check('рывок напрямую от 2026 к Q не проходит сквозь стену', w.trail.length === 1 && (!w.cur || w.cur.t < 0.5), w.trail.join('-'));
-  // Рывок с B к P «наискосок» через газон.
-  const w2 = new Walker(0); w2.trail = ['S', 'A', 'B'];
-  w2.drag(NODES.B, NODES.M, () => true);
-  check('рывок от B к M напрямую не проходит', !w2.trail.includes('M'), w2.trail.join('-'));
-  // Закрытый проход нельзя пройти даже точно по нему.
-  const w3 = new Walker(0); w3.trail = ['S', 'A', 'B', 'D'];
-  w3.drag(NODES.D, NODES.Q, () => true);
-  check('в состоянии 0 проход D→Q закрыт', !w3.trail.includes('Q') && !(w3.cur && w3.cur.to === 'Q'));
-  // Полное прохождение по правильным путям, с перестройками.
-  const w4 = new Walker(0); let pos = NODES.S; const seenEvents = [];
-  let guard = 0;
-  while (w4.last !== EXIT && guard++ < 40) {
-    const sol = simplePaths(w4.stage)[0];
-    const next = sol[sol.indexOf(w4.last) + 1];
-    w4.drag(pos, NODES[next], e => {
-      if (e.type === 'arrive' && w4.stage < 3 && EVENTS[w4.stage].node === e.node) { seenEvents.push(e.node); w4.stage++; return false; }
+console.log('\n6. Тупик: возврат к последней пройденной перестройке, игра проходима');
+for (let s = 0; s < 4; s++) for (const leaf of DEAD_ENDS) {
+  if (!stagesOf(leaf).includes(s)) continue;
+  const w = new Walker(s), [toDead] = simplePaths(s, START, leaf), sol = solution(s);
+  // В состоянии s игрок уже прошёл точку s; он мог и вернуться назад.
+  w.trail = toDead.slice(); w.resetToCheckpoint();
+  const passedEvents = EVENTS.slice(0, s).map(e => e.node).filter(n => toDead.includes(n));
+  const want = passedEvents.at(-1) || START;
+  const ok = w.last === want && w.trail.every((n, i) => sol[i] === n) && sol.indexOf(w.last) <= sol.indexOf(toDead.findLast(n => sol.includes(n)));
+  // Доигрываем от точки сброса по правилам, с настоящими перестройками.
+  let pos = NODES[w.last], guard = 0; const rebuilt = [];
+  while (w.last !== EXIT && guard++ < 80) {
+    const path = solution(w.stage), next = path[path.indexOf(w.last) + 1];
+    w.drag(pos, P(next), e => {
+      if (e.type === 'arrive' && w.stage < 3 && EVENTS[w.stage].node === e.node) { w.stage++; rebuilt.push(w.stage); return false; }
       return true;
     });
-    pos = w4.head();
+    pos = w.head();
   }
-  check('прохождение мышью по дорожкам доходит до 2027', w4.last === EXIT, w4.trail.join('-'));
-  check('по пути сработали все три перестройки', seenEvents.join('') === 'DFH', seenEvents.join(''));
-  // Возврат по своей линии укорачивает её.
-  const w5 = new Walker(1); w5.trail = ['S', 'A', 'B', 'D'];
-  w5.drag(NODES.D, NODES.A, () => true);
-  check('движение назад укорачивает линию', w5.trail.join('-') === 'S-A-B' || w5.trail.join('-') === 'S-A', w5.trail.join('-'));
+  check(`состояние ${s}, ${leaf}: линия гаснет до ${want}, дальше игра проходится`, ok && w.last === EXIT && w.stage === 3 && rebuilt.length === 3 - s, w.trail.join('-'));
 }
 
-console.log('\n7. Геометрия: дорожки не пересекаются, декорации не лежат на дорожках');
-function segDist(a, b, c, d) {
-  let m = Infinity;
-  for (let i = 0; i <= 60; i++) {
-    const p = [a[0] + (b[0] - a[0]) * i / 60, a[1] + (b[1] - a[1]) * i / 60];
-    const ab = [d[0] - c[0], d[1] - c[1]], t = Math.max(0, Math.min(1, ((p[0] - c[0]) * ab[0] + (p[1] - c[1]) * ab[1]) / (ab[0] ** 2 + ab[1] ** 2)));
-    m = Math.min(m, dist(p, [c[0] + ab[0] * t, c[1] + ab[1] * t]));
-  }
-  return m;
+console.log('\n7. Ход линии');
+{
+  const w = new Walker(0);
+  w.drag(P('S'), P('B'), e => e.type !== 'offroad');
+  check('рывок напрямик через дворы не проходит', !w.trail.includes('B'));
+  const w2 = new Walker(1); w2.trail = solution(1).slice(0, solution(1).indexOf('E1') + 1);
+  w2.drag(P('E1'), P('o1'), e => e.type !== 'offroad');
+  check('в закрытый проход войти нельзя', !w2.trail.includes('o1') && w2.cur?.to !== 'o1');
+  const w3 = new Walker(0); w3.trail = ['S', 'A', 'a1']; 
+  check('подсказка с ложной ветви указывает на её развилку', w3.hintNode() === 'A');
 }
-let minGap = Infinity;
-for (let i = 0; i < ALL_EDGES.length; i++) for (let j = i + 1; j < ALL_EDGES.length; j++) {
-  const [a, b] = ALL_EDGES[i], [c, d] = ALL_EDGES[j];
-  if ([a, b].some(x => x === c || x === d)) continue;
-  minGap = Math.min(minGap, segDist(NODES[a], NODES[b], NODES[c], NODES[d]));
-}
-check(`зазор между несмежными дорожками ${minGap.toFixed(0)} ед. (> 60)`, minGap > 60);
-const roadDist = p => Math.min(...ALL_EDGES.map(([a, b]) => segDist(p, p, NODES[a], NODES[b])));
-const bad = SCENERY.filter(o => roadDist([o.x, o.y]) < o.r + 22);
-check('декорации не заходят на дорожки', bad.length === 0, bad.map(o => `${o.type}@${o.x},${o.y}`).join(' '));
-const riverBad = [];
-for (let i = 0; i + 1 < RIVER.length; i++) {
-  for (const [a, b] of ALL_EDGES) {
-    if (a === 'R' && b === 'N') continue; // под мостом
-    if (segDist(RIVER[i], RIVER[i + 1], NODES[a], NODES[b]) < 30) riverBad.push(a + b);
-  }
-}
-check('река пересекает только мост R–N', riverBad.length === 0, [...new Set(riverBad)].join(','));
-check('пруд не задевает дорожки', roadDist([POND.x, POND.y]) > POND.r + 22);
 
-console.log(`\nИтого: ${passed} пройдено, ${failed} провалено\n`);
+console.log('\n8. Геометрия');
+const segGap = (a, b, c, d) => { let m = Infinity; for (let i = 0; i <= 40; i++) m = Math.min(m, segDist(lerp(a, b, i / 40), c, d), segDist(lerp(c, d, i / 40), a, b)); return m; };
+for (let s = 0; s < 4; s++) {
+  const E = openEdges(s); let min = Infinity;
+  E.forEach((e, i) => E.slice(i + 1).forEach(f => { if (!e.some(n => f.includes(n))) min = Math.min(min, segGap(...e.map(P), ...f.map(P))); }));
+  check(`состояние ${s}: зазор между дорожками ${min.toFixed(0)} (> 85)`, min > 85);
+}
+const longest = Math.max(...ALL_EDGES.map(e => dist(...e.map(P))));
+check(`соседний узел всегда на экране (самая длинная дорожка ${longest.toFixed(0)})`, ALL_EDGES.every(([a, b]) => Object.values(screens).every(sz => { const v = viewSize(...sz); return [[a, b], [b, a]].every(([x, y]) => inView(P(y), clampCamera(P(x), v), v, -8)); })));
+check(`декорации (${SCENERY.length}) не стоят на дорожках`, SCENERY.every(clear));
+check(`фонари (${LAMPS.length}) не стоят на дорожках`, LAMPS.every(p => roadDist(p) > 27));
+check(`все дома-тупики на месте, мостов ${BRIDGES.length}`, DEAD_ENDS.every(n => SCENERY.some(o => o.leaf === n)));
+check('узлы внутри карты', Object.values(NODES).every(([x, y]) => x > 40 && x < VIEW.w - 40 && y > 100 && y < VIEW.h - 100));
+
+console.log(`\nИтого: ${passed} пройдено, ${failed} провалено`);
 process.exit(failed ? 1 : 0);

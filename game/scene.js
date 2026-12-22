@@ -1,0 +1,226 @@
+// Отрисовка мира (статичный слой). Без SVG-фильтров: слой большой и на телефоне
+// должен двигаться камерой без перерисовки.
+import { VIEW, NODES, FIXED, CHOICES, DEAD, EVENTS, STAGES, eventOf, isOldPassage, dist, lerp } from './maze.js';
+import { SCENERY, LAMPS, RIVER, BRIDGES, BARRIERS, STUB, rnd, segDist } from './scenery.js';
+
+const NS = 'http://www.w3.org/2000/svg';
+export function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.append(e);
+  return e;
+}
+export const seg = (a, b) => `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`;
+export const poly = pts => pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
+const angle = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+
+
+const R = { choice: CHOICES.map(() => ({ road: [], stub: [] })) };
+
+export function buildWorld(svg) {
+  const rand = rnd(2027);
+  svg.setAttribute('viewBox', `0 0 ${VIEW.w} ${VIEW.h}`);
+  el('defs', {}, svg).innerHTML = `
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c2850"/><stop offset=".3" stop-color="#223763"/>
+      <stop offset=".5" stop-color="#24426a"/><stop offset=".7" stop-color="#2b4369"/><stop offset="1" stop-color="#354a6e"/>
+    </linearGradient>
+    <radialGradient id="warm"><stop offset="0" stop-color="#ffcf76" stop-opacity=".55"/><stop offset="1" stop-color="#ffcf76" stop-opacity="0"/></radialGradient>
+    <radialGradient id="portal" cx=".5" cy=".75" r=".7"><stop offset="0" stop-color="#fff6d6"/><stop offset=".45" stop-color="#ffd27a"/><stop offset="1" stop-color="#c77b2b" stop-opacity=".2"/></radialGradient>
+    <pattern id="cobble" width="16" height="14" patternUnits="userSpaceOnUse">
+      <rect width="16" height="14" fill="#6f655f"/>
+      <rect x=".8" y=".8" width="7" height="5.6" rx="2.4" fill="#8f8379"/><rect x="8.8" y=".8" width="6.4" height="5.6" rx="2.4" fill="#83786f"/>
+      <rect x="-3.2" y="7.6" width="7" height="5.6" rx="2.4" fill="#867a71"/><rect x="4.8" y="7.6" width="7" height="5.6" rx="2.4" fill="#968a7f"/>
+      <rect x="12.8" y="7.6" width="7" height="5.6" rx="2.4" fill="#867a71"/>
+    </pattern>
+    <pattern id="stripes" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#f4efe6"/><rect width="4" height="8" fill="#c8443a"/></pattern>`;
+
+  // Земля, сугробы, искры
+  el('rect', { width: VIEW.w, height: VIEW.h, fill: 'url(#ground)' }, svg);
+  for (let i = 0; i < 230; i++) el('ellipse', { cx: rand() * VIEW.w, cy: rand() * VIEW.h, rx: 24 + rand() * 60, ry: 8 + rand() * 16, fill: '#9db2d6', opacity: (0.05 + rand() * 0.12).toFixed(2) }, svg);
+  for (let i = 0; i < 420; i++) el('circle', { cx: rand() * VIEW.w, cy: rand() * VIEW.h, r: (0.6 + rand() * 1.1).toFixed(1), fill: '#fff', opacity: (0.2 + rand() * 0.5).toFixed(2) }, svg);
+  for (const o of SCENERY) if (o.type === 'house' || o.type === 'church') el('circle', { cx: o.x, cy: o.y + 8, r: 72 * o.s, fill: 'url(#warm)', opacity: '.6' }, svg);
+
+  // Река во всю ширину
+  const water = { d: poly(RIVER), fill: 'none', 'stroke-linejoin': 'round' };
+  el('path', { ...water, stroke: '#c5d3e8', 'stroke-width': 58 }, svg);
+  el('path', { ...water, stroke: '#14274a', 'stroke-width': 46 }, svg);
+  el('path', { ...water, stroke: '#2a4a7c', 'stroke-width': 20, opacity: '.55' }, svg);
+  el('path', { ...water, stroke: '#ffd88f', 'stroke-width': 2.5, 'stroke-dasharray': '9 60', opacity: '.6' }, svg);
+
+  // Дорожки: общие слои, чтобы на развилках не было швов. У каждого сменного
+  // прохода в слое своя подгруппа; у старого — ещё короткий «пенёк» у развилки,
+  // который остаётся за закрытой калиткой.
+  const entrance = [NODES.S, [NODES.S[0], VIEW.h + 30]];
+  const layer = (stroke, width, extra = {}) => {
+    const g = el('g', { fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...extra }, svg);
+    for (const [a, b] of [...FIXED, ...DEAD]) el('path', { d: seg(NODES[a], NODES[b]) }, g);
+    el('path', { d: seg(...entrance) }, g);
+    CHOICES.forEach((pair, i) => {
+      const sub = el('g', { class: 'choice-road', 'data-choice': i, opacity: 0 }, g);
+      for (const [a, b] of pair) el('path', { d: seg(NODES[a], NODES[b]) }, sub);
+      R.choice[i].road.push(sub);
+      if (isOldPassage(i)) {
+        const [a, b] = pair[0].map(n => NODES[n]);
+        R.choice[i].stub.push(el('path', { d: seg(a, lerp(a, b, STUB / dist(a, b))), opacity: 0, class: 'choice-road' }, g));
+      }
+    });
+  };
+  layer('#0e1930', 46, { opacity: '.5', transform: 'translate(0 4)' });
+  layer('#eef3fa', 40);
+  layer('#aebdd3', 34);
+  layer('url(#cobble)', 27);
+
+  // Каменные перила мостов
+  for (const b of BRIDGES) {
+    const parent = b.choice == null ? svg : R.choice[b.choice].road[3];
+    const g = el('g', { transform: `translate(${b.p[0].toFixed(1)} ${b.p[1].toFixed(1)}) rotate(${b.angle.toFixed(1)})`, stroke: 'none' }, parent);
+    for (const y of [-24, 16]) el('rect', { x: -b.len / 2, y, width: b.len, height: 8, rx: 4, fill: '#e8eef7', stroke: '#7f8ea6', 'stroke-width': 1.5 }, g);
+  }
+
+  // Гирлянды по бортикам: точки, попавшие на соседнюю дорожку, пропускаем.
+  const all = [...FIXED, ...DEAD, ...CHOICES.flat()];
+  const dotsFor = edges => {
+    let d = '';
+    for (const e of edges) {
+      const [A, B] = e.map(n => NODES[n]), L = dist(A, B), ux = (B[0] - A[0]) / L, uy = (B[1] - A[1]) / L;
+      for (const side of [-19, 19]) for (let t = 8; t < L; t += 14) {
+        const p = [A[0] + ux * t - uy * side, A[1] + uy * t + ux * side];
+        if (all.some(o => o !== e && o.some(n => e.includes(n)) && segDist(p, NODES[o[0]], NODES[o[1]]) < 19)) continue;
+        d += `M${p[0].toFixed(1)} ${p[1].toFixed(1)}h.01`;
+      }
+    }
+    return d;
+  };
+  const lights = (edges, i) => {
+    const g = el('g', { class: 'choice-road', fill: 'none', 'stroke-linecap': 'round' }, svg), d = dotsFor(edges);
+    el('path', { d, stroke: '#ffc75e', 'stroke-width': 9, opacity: '.22' }, g);
+    el('path', { d, stroke: '#ffe0a0', 'stroke-width': 3.6 }, g);
+    if (i != null) { g.setAttribute('opacity', 0); R.choice[i].road.push(g); }
+  };
+  lights([...FIXED, ...DEAD]);
+  CHOICES.forEach((c, i) => lights(c, i));
+
+  // Преграда — только одна на закрытый проход, у самой развилки.
+  for (const b of BARRIERS) {
+    const g = el('g', { class: 'barrier-slot', 'data-choice': b.choice, opacity: 0, transform: `translate(${b.p[0].toFixed(1)} ${b.p[1].toFixed(1)}) rotate(${b.angle.toFixed(1)})` }, svg);
+    R.choice[b.choice].slot = g;
+    R.choice[b.choice].barrier = drawBarrier(EVENTS[eventOf(b.choice)].kind, el('g', { transform: 'scale(1.3)' }, g));
+  }
+
+  drawGate(svg, NODES.S[0], NODES.S[1] + 82, '2026');
+  R.portal = drawGate(svg, NODES.X[0], NODES.X[1] - 78, '2027', true);
+  for (const [x, y] of LAMPS) drawLamp(x, y, svg);
+  for (const o of [...SCENERY].sort((p, q) => p.y - q.y)) drawThing(o, svg);
+  return R;
+}
+
+// Открыть/закрыть сменный проход. Ещё не открытый проход просто не виден.
+const HIDDEN = { gate: 'rotate(-88deg)', turn: 'rotate(200deg) scale(0)', fence: 'scale(.05, 0)' };
+export function setChoice(i, stage) {
+  const c = R.choice[i], open = STAGES[stage].includes(i), closed = !open && isOldPassage(i);
+  c.road.forEach(g => g.setAttribute('opacity', open ? 1 : 0));
+  c.stub.forEach(g => g.setAttribute('opacity', closed ? 1 : 0));
+  if (c.slot) {
+    c.slot.setAttribute('opacity', closed ? 1 : 0);
+    c.barrier.style.transform = closed ? 'none' : HIDDEN[EVENTS[eventOf(i)].kind];
+  }
+}
+
+function drawBarrier(kind, g) {
+  // Локальные координаты: дорожка идёт вдоль оси x, поперёк — от −18 до 18.
+  let inner;
+  if (kind === 'gate') {
+    el('circle', { cx: 0, cy: -19, r: 4.2, fill: '#4a2f1b' }, g);
+    el('circle', { cx: 0, cy: 19, r: 4.2, fill: '#4a2f1b' }, g);
+    inner = el('g', { class: 'barrier', style: 'transform-origin:50% 0%' }, g);
+    el('rect', { x: -3.5, y: -19, width: 7, height: 38, rx: 2, fill: '#9a6638', stroke: '#4a2f1b', 'stroke-width': 1.5 }, inner);
+    for (const y of [-12, -4, 4, 12]) el('line', { x1: -3.5, x2: 3.5, y1: y, y2: y, stroke: '#4a2f1b', 'stroke-width': 1 }, inner);
+    el('rect', { x: -4.5, y: -19, width: 3.5, height: 38, rx: 1.7, fill: '#f4f7fc' }, inner);
+  } else if (kind === 'turn') {
+    inner = el('g', { class: 'barrier', style: 'transform-origin:50% 50%' }, g);
+    el('ellipse', { cx: 4, cy: 0, rx: 12, ry: 21, fill: '#e9eff8' }, inner);
+    el('rect', { x: -3.5, y: -21, width: 7, height: 42, rx: 3.5, fill: 'url(#stripes)', stroke: '#7b2a24', 'stroke-width': 1 }, inner);
+    el('circle', { cx: 0, cy: -21, r: 3, fill: '#ffd98a' }, inner);
+  } else {
+    inner = el('g', { class: 'barrier', style: 'transform-origin:50% 50%' }, g);
+    el('rect', { x: -2.5, y: -21, width: 5, height: 42, rx: 1.5, fill: '#2a3142' }, inner);
+    for (const y of [-21, -10.5, 0, 10.5, 21]) {
+      el('circle', { cx: 0, cy: y, r: 3.6, fill: '#3a4357', stroke: '#11151f', 'stroke-width': 1 }, inner);
+      el('circle', { cx: -1, cy: y - 1.2, r: 2.2, fill: '#f4f7fc' }, inner);
+    }
+    el('rect', { x: -4, y: -21, width: 2.4, height: 42, rx: 1.2, fill: '#f4f7fc', opacity: '.9' }, inner);
+  }
+  return inner;
+}
+
+function drawLamp(x, y, parent) {
+  const g = el('g', { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)})` }, parent);
+  el('circle', { cx: 0, cy: -10, r: 26, fill: 'url(#warm)', opacity: '.9' }, g);
+  el('line', { x1: 0, y1: 4, x2: 0, y2: -10, stroke: '#1e2535', 'stroke-width': 2.4 }, g);
+  el('rect', { x: -3.6, y: -17, width: 7.2, height: 8, rx: 1.5, fill: '#ffe4a6', stroke: '#2a2f3d', 'stroke-width': 1.2 }, g);
+  el('ellipse', { cx: 0, cy: 4.5, rx: 5, ry: 2, fill: '#eef3fa' }, g);
+}
+
+function drawThing(o, parent) {
+  const g = el('g', { transform: `translate(${o.x} ${o.y}) scale(${o.flip ? -o.s : o.s} ${o.s})` }, parent);
+  el('ellipse', { cx: 0, cy: 22, rx: o.type === 'fir' ? 18 : 30, ry: 6, fill: '#0e1930', opacity: '.35' }, g);
+  if (o.type === 'house') {
+    el('rect', { x: -24, y: -6, width: 48, height: 30, fill: '#5e4334' }, g);
+    el('path', { d: 'M-24 2H24M-24 14H24M-8-6V24M8-6V24', stroke: '#3a281e', 'stroke-width': 1.6 }, g);
+    el('rect', { x: 11, y: -32, width: 7, height: 14, fill: '#7b5240' }, g);
+    el('rect', { x: 10, y: -34, width: 9, height: 4, rx: 2, fill: '#f4f7fc' }, g);
+    el('path', { d: 'M-31-4L0-33L31-4Z', fill: '#33261f' }, g);
+    el('path', { d: 'M-33-3L0-36L33-3L28 0Q24 4 20 0Q15 5 10 0Q5 4 0 0Q-5 5-10 0Q-15 4-20 0Q-25 4-28 0Z', fill: '#eef3fa' }, g);
+    el('rect', { x: -19, y: 3, width: 10, height: 10, rx: 1, class: 'win' }, g);
+    el('rect', { x: 9, y: 3, width: 10, height: 10, rx: 1, class: 'win' }, g);
+    el('rect', { x: -4, y: 10, width: 8, height: 14, rx: 3, fill: '#2b1c13' }, g);
+    el('path', { d: 'M-30 24Q-15 18 0 24Q15 19 30 24Z', fill: '#eef3fa' }, g);
+    const lights = el('g', { fill: '#ffd98a', class: 'twinkle' }, g);
+    for (let x = -26; x <= 26; x += 6.5) el('circle', { cx: x, cy: -2 + Math.abs(x) * -0.02, r: 1.4 }, lights);
+  } else if (o.type === 'church') {
+    el('rect', { x: -26, y: -8, width: 52, height: 34, fill: '#7a6a5e' }, g);
+    el('path', { d: 'M-32-6L0-30L32-6Z', fill: '#33261f' }, g);
+    el('path', { d: 'M-34-5L0-32L34-5L26-2Q18 2 10-2Q2 2-6-2Q-14 2-22-2Z', fill: '#eef3fa' }, g);
+    el('rect', { x: -10, y: -62, width: 20, height: 56, fill: '#857466' }, g);
+    el('path', { d: 'M-13-60L0-96L13-60Z', fill: '#2c3550' }, g);
+    el('path', { d: 'M-13-60L0-96L-3-60Z', fill: '#eef3fa' }, g);
+    el('path', { d: 'M0-96V-104M-3-101H3', stroke: '#ffd98a', 'stroke-width': 1.5 }, g);
+    el('path', { d: 'M-5-34V-44A5 5 0 0 1 5-44V-34Z', class: 'win' }, g);
+    for (const x of [-18, 10]) el('path', { d: `M${x} 14V2A4 4 0 0 1 ${x + 8} 2V14Z`, class: 'win' }, g);
+    el('path', { d: 'M-34 26Q-17 20 0 26Q17 21 34 26Z', fill: '#eef3fa' }, g);
+  } else if (o.type === 'fir') {
+    el('rect', { x: -2.5, y: 14, width: 5, height: 8, fill: '#3b2a20' }, g);
+    for (const [w, y, h] of [[21, 18, 22], [16, 6, 20], [11, -6, 18]]) {
+      el('path', { d: `M${-w} ${y}L0 ${y - h - 4}L${w} ${y}Z`, fill: '#1f4638' }, g);
+      el('path', { d: `M${-w} ${y}L0 ${y - h - 4}L${-w * 0.2} ${y - 3}Q${w * 0.3} ${y + 1} ${w} ${y}Q0 ${y - 5} ${-w} ${y}Z`, fill: '#eef3fa', opacity: '.92' }, g);
+    }
+    const lights = el('g', { fill: '#ffd98a', class: 'twinkle' }, g);
+    for (const [x, y] of [[-10, 12], [7, 8], [-4, 0], [5, -8], [-2, -16], [12, 14]]) el('circle', { cx: x, cy: y, r: 1.3 }, lights);
+  } else if (o.type === 'birch') {
+    el('path', { d: 'M0 22V-4M0 6L-14-12M0 0L12-18M0-4L-4-26M-8-4L-20-8M6-8L18-6', stroke: '#c9d1df', 'stroke-width': 2.6, 'stroke-linecap': 'round', fill: 'none' }, g);
+    el('path', { d: 'M-14-12L-20-18M12-18L16-26M-4-26L-2-32', stroke: '#c9d1df', 'stroke-width': 1.5, 'stroke-linecap': 'round' }, g);
+    const lights = el('g', { fill: '#ffd98a', class: 'twinkle' }, g);
+    for (const [x, y] of [[-12, -10], [10, -16], [-4, -24], [-18, -8], [16, -7], [-2, -30], [4, -4]]) el('circle', { cx: x, cy: y, r: 1.4 }, lights);
+    el('ellipse', { cx: 0, cy: 22, rx: 14, ry: 4, fill: '#eef3fa' }, g);
+  }
+}
+
+
+// Ворота: y — верх пролёта, пролёт 74 единицы высотой.
+function drawGate(svg, x, y, year, portal = false) {
+  const g = el('g', { transform: `translate(${x} ${y}) scale(1.35)` }, svg);
+  const glow = el('circle', { cx: 0, cy: 26, r: 95, fill: 'url(#warm)', opacity: '.7', class: 'gate-glow' }, g);
+  if (portal) el('path', { d: 'M-21 58V4Q0-20 21 4V58Z', fill: 'url(#portal)' }, g);
+  const stone = { fill: '#b9a487', stroke: '#6d5a45', 'stroke-width': 1.5 };
+  for (const px of [-35, 21]) {
+    el('rect', { x: px, y: 0, width: 14, height: 58, rx: 2, ...stone }, g);
+    el('rect', { x: px - 2, y: -4, width: 18, height: 6, rx: 3, fill: '#f2f6fb' }, g);
+  }
+  el('path', { d: 'M-35 4Q0-46 35 4L21 4Q0-24-21 4Z', ...stone, fill: '#c7b291' }, g);
+  el('path', { d: 'M-37 2Q0-50 37 2', stroke: '#f2f6fb', 'stroke-width': 5, fill: 'none', 'stroke-linecap': 'round' }, g);
+  el('rect', { x: -22, y: -34, width: 44, height: 18, rx: 5, fill: '#efe3c9', stroke: '#8a7458', 'stroke-width': 1.5 }, g);
+  el('text', { x: 0, y: -20, 'text-anchor': 'middle', 'font-family': 'Georgia, serif', 'font-weight': 700, 'font-size': 14, fill: '#4a3420' }, g).textContent = year;
+  for (const px of [-28, 28]) { el('circle', { cx: px, cy: 16, r: 11, fill: 'url(#warm)' }, g); el('circle', { cx: px, cy: 16, r: 4, fill: '#ffe4a6' }, g); }
+  return glow;
+}
