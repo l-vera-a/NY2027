@@ -3,6 +3,7 @@
 // Граф один, расположений два: 'tall' (телефон, снизу вверх) и 'wide'
 // (компьютер, слева направо). Имя узла — район, место поперёк хода (0–7)
 // и ряд вдоль хода (0–3): b52 — район «b», место 5, ряд 2.
+// swaps: при перестройке отрезок u–v поворачивается вокруг u и соединяет u с w.
 export const DISTRICTS = [
   {
     name: 'Дворы', from: 'a30', to: 'a53',
@@ -17,8 +18,7 @@ export const DISTRICTS = [
       'a03 a13 a23',
       'a43 a33 a23 a22 a32 a31 a41 a42 a52 a53 a63 a73',
     ],
-    event: { node: 'a31', kind: 'gate', text: '«План был хороший. 2026-й его не согласовал».' },
-    // При перестройке отрезок u–v поворачивается вокруг u и соединяет u с w.
+    event: { kind: 'gate', text: '«План был хороший. 2026-й его не согласовал».' },
     swaps: [{ u: 'a53', v: 'a52', w: 'a43' }, { u: 'a42', v: 'a41', w: 'a43' }],
   },
   {
@@ -33,8 +33,7 @@ export const DISTRICTS = [
       'b72 b62 b52 b53',
       'b33 b43 b53 b63 b73',
     ],
-    event: { node: 'b31', kind: 'turn', text: '«Маршрут изменён. Уведомление придёт задним числом».' },
-    // При перестройке отрезок u–v поворачивается вокруг u и соединяет u с w.
+    event: { kind: 'turn', text: '«Маршрут изменён. Уведомление придёт задним числом».' },
     swaps: [{ u: 'b23', v: 'b13', w: 'b33' }, { u: 'b22', v: 'b21', w: 'b23' }],
   },
   {
@@ -51,8 +50,7 @@ export const DISTRICTS = [
       'c53 c63 c73',
       'c73 c72',
     ],
-    event: { node: 'c41', kind: 'fence', text: '«Выход перенесли. А что, в 2026-м вас предупреждали?»' },
-    // При перестройке отрезок u–v поворачивается вокруг u и соединяет u с w.
+    event: { kind: 'fence', text: '«Выход перенесли. А что, в 2026-м вас предупреждали?»' },
     swaps: [{ u: 'c32', v: 'c22', w: 'c33' }, { u: 'c43', v: 'c33', w: 'c53' }],
   },
 ];
@@ -68,29 +66,36 @@ export const BASE = [...DISTRICTS.flatMap(d => d.roads.flatMap(chain)), ...LINKS
 export const SWAPS = DISTRICTS.flatMap((d, k) => d.swaps.map(s => ({ k, ...s, old: [s.u, s.v], now: [s.u, s.w] })));
 
 // ---------- Расположение ----------
-export const VIEW = { w: 0, h: 0, mode: '' };
+// На телефоне ширина карты постоянна, а высота подстраивается под окно: дороги
+// расходятся на всё свободное место, вместо того чтобы карта уменьшалась.
+export const VIEW = { w: 0, h: 0, mode: '', step: 0 };
 export const NODES = {};
 const NAMES = [...new Set(BASE.flat())];
 const GAP = 25;                                    // добавка между районами: там река и ряд ёлок
+const TALL = { w: 848, min: 1250, max: 1700 }, WIDE = { w: 1350, h: 730 };
 const shift = (n, salt) => {                      // лёгкая неровность, чтобы улицы не были сеткой
   let h = salt; for (const c of n) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
   return ((h >>> 8) % 1000) / 1000 * 18 - 9;
 };
-export function setLayout(mode) {
+const along = (k, r) => (k * 4 + r) * VIEW.step + k * GAP;   // расстояние от входа вдоль хода
+export function setLayout(mode, h = 1348) {
   const tall = mode === 'tall';
-  Object.assign(VIEW, tall ? { w: 848, h: 1348 } : { w: 1350, h: 730 }, { mode });
+  Object.assign(VIEW, tall ? { w: TALL.w, h, step: (h - 198 - 2 * GAP) / 11 } : { ...WIDE, step: 100 }, { mode });
   for (const n of NAMES) {
-    const k = 'abc'.indexOf(n[0]), c = +n[1], along = (k * 4 + +n[2]) * 100 + k * GAP;
-    const d = shift(n, 7), e = shift(n, 99) * .6;      // вдоль хода места меньше
-    const p = tall ? [46 + c * 108, 1240 - along] : [100 + along, 56 + c * 88];
-    NODES[n] = [Math.round(p[0] + d), Math.round(p[1] + e)];
+    const t = along('abc'.indexOf(n[0]), +n[2]), c = +n[1], d = shift(n, 7), e = shift(n, 99) * .6;
+    // На телефоне неровность меньше: важнее расстояние между соседними дорогами.
+    const p = tall ? [36 + c * 111 + d * .45, h - 108 - t + e * .7] : [100 + t + d, 56 + c * 88 + e];
+    NODES[n] = p.map(Math.round);
   }
 }
+// Середина промежутка между районами k и k + 1 поперёк карты.
+export const borderAt = k => { const t = along(k, 3) + (VIEW.step + GAP) / 2; return VIEW.mode === 'tall' ? VIEW.h - 108 - t : 100 + t; };
 // Какое расположение крупнее в данном окне и во сколько раз его масштабировать.
 export function fitLayout(boxW, boxH) {
-  const s = { tall: Math.min(boxW / 848, boxH / 1348), wide: Math.min(boxW / 1350, boxH / 730) };
+  const h = Math.round(Math.max(TALL.min, Math.min(TALL.max, TALL.w * boxH / boxW)));
+  const s = { tall: Math.min(boxW / TALL.w, boxH / h), wide: Math.min(boxW / WIDE.w, boxH / WIDE.h) };
   const mode = s.tall >= s.wide ? 'tall' : 'wide';
-  return { mode, scale: s[mode] };
+  return { mode, scale: s[mode], h: mode === 'tall' ? h : WIDE.h };
 }
 setLayout('tall');
 
@@ -146,18 +151,31 @@ export function lerp(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] -
 
 // Параметр t проекции точки p на отрезок a→b (без ограничения) и расстояние.
 function project(p, a, b) {
-  const ab = sub(b, a), t = dot(sub(p, a), ab) / dot(ab, ab);
+  const ab = sub(b, a), t = dot(sub(p, a), ab) / (dot(ab, ab) || 1);
   const tc = Math.max(0, Math.min(1, t));
   return { t, tc, d: dist(p, lerp(a, b, tc)) };
 }
 
+// ---------- Перестройка: попытка войти на закрывающийся участок ----------
+// Участок, вход на который запускает перестройку k: первый из закрывающихся
+// отрезков на верном пути. Второй закрывающийся отрезок может лежать на ложной
+// ветви; пока игрок исследует тупик, ничего не происходит.
+export const TRIGGERS = EVENTS.map((_, k) => {
+  const path = solution(k), old = SWAPS.filter(s => s.k === k).map(s => key(...s.old));
+  const i = path.findIndex((n, j) => j && old.includes(key(path[j - 1], n)));
+  return [path[i - 1], path[i]];
+});
+export const isTrigger = (stage, a, b) => stage < 3 && key(a, b) === key(...TRIGGERS[stage]);
+
 // ---------- Ходок: светящаяся линия ----------
 // Линия — цепочка узлов trail плюс отрезок от последнего узла к узлу cur.to
-// на долю cur.t. Голова двигается только вдоль открытых дорожек и только
-// непрерывно, поэтому перескочить стену быстрым жестом невозможно.
-export const ROAD_HALF = 17;        // полуширина дорожки в единицах карты
-export const OFF_ROAD = 46;         // дальше этого от дорожки — «вышел с дорожки»
+// на долю cur.t. Все движения, ведение и нажатие, проходят через один метод
+// go(), поэтому перескочить стену или перестройку нельзя ни одним из них.
+export const ROAD_HALF = 21;        // полуширина дорожки в единицах карты
 export const SNAP = 6;              // ближе этого к узлу — линия притягивается к нему
+export const NEAR = 75;             // насколько далеко от дорожки может быть палец
+export const REACH = 170;           // насколько далеко по дорожке линия догоняет палец за шаг
+export const ATTEMPT = 22;          // насколько надо зайти на участок, чтобы это была попытка входа
 
 export class Walker {
   constructor(stage = 0) { this.stage = stage; this.reset(); }
@@ -178,72 +196,82 @@ export class Walker {
     return pts;
   }
 
-  // Двигает голову к точке p. Возвращает список событий:
-  // {type:'arrive', node} при достижении узла, {type:'offroad'} если точка
-  // слишком далеко от дорожки (линия останавливается без штрафа).
-  moveToward(p) {
-    const events = [];
-    for (let guard = 0; guard < 64; guard++) {
+  // Пройти по узлам path и встать на отрезке edge = [a, b] на доле t от a.
+  // onEvent получает {type:'arrive', node} на каждом новом узле и
+  // {type:'attempt'} при попытке войти на закрывающийся участок: линия при этом
+  // стоит в узле перед ним. Если onEvent вернёт false, движение прекращается.
+  go(path, edge, t, onEvent) {
+    for (const n of path) {
+      const prev = this.trail[this.trail.length - 2];
       if (this.cur) {
-        const a = NODES[this.last], b = NODES[this.cur.to];
-        const pr = project(p, a, b), snap = SNAP / dist(a, b);
-        if (pr.t >= 1 - snap && pr.d <= OFF_ROAD) {
-          this.trail.push(this.cur.to); this.cur = null;
-          events.push({ type: 'arrive', node: this.last });
-          return events; // каждое прибытие обрабатывает вызывающий код
-        }
-        if (pr.t <= snap && pr.d <= OFF_ROAD) { this.cur = null; continue; }
-        if (pr.d > OFF_ROAD) {
-          // Точка ушла с дорожки: линия останавливается там, где была.
-          events.push({ type: 'offroad' });
-          return events;
-        }
-        this.cur.t = pr.t;
-        return events;
-      }
-      // Стоим в узле: выбираем ребро, вдоль которого точка ближе всего.
-      const here = NODES[this.last];
-      const prev = this.trail.length > 1 ? this.trail[this.trail.length - 2] : null;
-      const dHere = dist(p, here);
-      if (dHere < 2) return events;
-      let best = null;
-      for (const m of adjacency(this.stage)[this.last]) {
-        if (m !== prev && this.trail.includes(m)) continue;
-        const pr = project(p, here, NODES[m]);
-        if (pr.t <= 0.001) continue;
-        if (!best || pr.d < best.d) best = { m, d: pr.d, back: m === prev };
-      }
-      if (!best || best.d > OFF_ROAD || best.d >= dHere) {
-        if (dHere > OFF_ROAD) events.push({ type: 'offroad' });
-        return events;
-      }
-      if (best.back) {
-        // Возврат по своей линии: укорачиваем её.
-        const leaving = this.trail.pop();
-        this.cur = { to: leaving, t: 1 };
-        // следующая итерация спроецирует точку на ребро prev→leaving
-      } else {
-        this.cur = { to: best.m, t: 0 };
-      }
+        if (n === this.last) { this.cur = null; continue; }
+        if (n !== this.cur.to) return false;
+      } else if (n === prev) { this.trail.pop(); continue; }
+      else if (isTrigger(this.stage, this.last, n)) { onEvent({ type: 'attempt' }); return false; }
+      this.trail.push(n); this.cur = null;
+      if (onEvent({ type: 'arrive', node: n }) === false) return false;
     }
-    return events;
+    if (!edge) return true;
+    const [a, b] = edge, len = dist(NODES[a], NODES[b]);
+    if (this.cur) { this.cur.t = this.cur.to === b ? t : 1 - t; return true; }
+    if (b === this.trail[this.trail.length - 2]) { this.trail.pop(); this.cur = { to: a, t: 1 - t }; return true; }
+    if (isTrigger(this.stage, a, b)) {
+      if (t * len < ATTEMPT) return true;
+      onEvent({ type: 'attempt' }); return false;
+    }
+    this.cur = { to: b, t };
+    return true;
   }
 
-  // Протягивает линию от точки from к точке to мелкими шагами (≤ 8 ед.),
-  // чтобы быстрый жест не «срезал» угол через стену. onEvent вызывается для
-  // каждого события; если он вернёт false, движение прекращается.
+  // Ближайшее к точке p место на дорожках, до которого не больше REACH по
+  // дороге. Изгибы можно срезать, соседнюю улицу за двором — нет.
+  nearest(p) {
+    const adj = adjacency(this.stage);
+    let best = null;
+    const look = (path, a, b, from, left, whole) => {
+      const L = dist(NODES[a], NODES[b]), q = project(p, NODES[a], NODES[b]);
+      const t = Math.min(q.tc, whole ? 1 : from + left / L), way = path.way + Math.abs(t - from) * L;
+      const d = dist(p, lerp(NODES[a], NODES[b], t)), score = d + way * .12;
+      if (!best || score < best.score - 1e-6) best = { score, d, path: path.nodes, a, b, t, L };
+    };
+    const spread = (nodes, way, n, from) => {
+      for (const m of adj[n]) {
+        if (m === from) continue;
+        look({ nodes, way }, n, m, 0, REACH - way);
+        const next = way + dist(NODES[n], NODES[m]);
+        if (next < REACH && !isTrigger(this.stage, n, m)) spread([...nodes, m], next, m, n);
+      }
+    };
+    if (this.cur) {
+      const { to, t } = this.cur, a = this.last, L = dist(NODES[a], NODES[to]);
+      look({ nodes: [], way: 0 }, a, to, t, REACH, true);
+      spread([a], t * L, a, to); spread([to], (1 - t) * L, to, a);
+    } else spread([], 0, this.last, null);
+    return best;
+  }
+
+  // Ведение: палец прошёл от from к to. Идём мелкими шагами, на каждом линия
+  // догоняет ближайшее место дороги; если дороги рядом нет — просто стоит.
   drag(from, to, onEvent) {
     const steps = Math.max(1, Math.ceil(dist(from, to) / 8));
     for (let i = 1; i <= steps; i++) {
-      const p = lerp(from, to, i / steps);
-      for (let k = 0; k < 8; k++) {
-        const ev = this.moveToward(p);
-        if (!ev.length) break;
-        for (const e of ev) if (onEvent(e) === false) return false;
-        if (!ev.some(e => e.type === 'arrive')) break;
-      }
+      const q = this.nearest(lerp(from, to, i / steps));
+      if (!q || q.d > NEAR) continue;
+      const snap = SNAP / q.L;
+      const ok = q.t >= 1 - snap ? this.go([...q.path, q.b], null, 0, onEvent)
+        : q.t <= snap ? this.go(this.cur && !q.path.length ? [q.a] : q.path, null, 0, onEvent)
+        : this.go(q.path, [q.a, q.b], q.t, onEvent);
+      if (!ok) return false;
     }
     return true;
+  }
+
+  // Палец отпустили у самого узла: линия встаёт точно в него.
+  settle(radius, onEvent) {
+    if (!this.cur) return;
+    const { to, t } = this.cur, L = dist(NODES[this.last], NODES[to]);
+    if (t * L <= radius) this.cur = null;
+    else if ((1 - t) * L <= radius) this.go([to], null, 0, onEvent);
   }
 
   // Ближайшая нужная развилка для подсказки (или null). Направление не сообщается.
@@ -256,24 +284,55 @@ export class Walker {
     return null;
   }
 
-  // Нажатие: узлы, которые линия пройдёт до target, или null. По своей линии
-  // назад — сколько угодно; вперёд — не дальше первой развилки, за игрока
-  // выбор не делается.
-  tapPath(target) {
-    const adj = adjacency(this.stage), [path] = simplePaths(this.stage, this.last, target);
-    const decides = n => !this.trail.includes(n) && (adj[n].length !== 2 || EVENTS[this.stage]?.node === n);
-    if (path.slice(1, -1).some(decides)) return null;
-    if (!this.cur || path[1] === this.cur.to) path.shift();
-    return path.length ? path : null;
+  // Варианты впереди: улицы из текущего места без той, по которой пришли.
+  // Каждая — цепочка узлов до следующей развилки, тупика или выхода.
+  ways(cur = this.cur) {
+    const adj = adjacency(this.stage), prev = this.trail[this.trail.length - 2];
+    const first = cur ? [[this.last, cur.to]] : adj[this.last].filter(n => n !== prev).map(n => [this.last, n]);
+    return first.map(way => {
+      for (let [a, b] = way; adj[b].length === 2;) { const c = adj[b].find(n => n !== a); way.push(c); [a, b] = [b, c]; }
+      return way;
+    });
   }
 
-  // Ближайшие места выбора (развилка, тупик, точка перестройки) по каждой улице.
+  // Настоящий выбор: линия стоит на развилке, впереди больше одной улицы.
+  // Возвращает соседние узлы, по одному на улицу; иначе пусто.
   choices() {
-    const adj = adjacency(this.stage), prev = this.trail[this.trail.length - 2];
-    const starts = this.cur ? [[this.last, this.cur.to]] : adj[this.last].filter(n => n !== prev).map(n => [this.last, n]);
-    return starts.map(([a, b]) => {
-      while (adj[b].length === 2 && EVENTS[this.stage]?.node !== b) [a, b] = [b, adj[b].find(n => n !== a)];
-      return b;
+    const w = this.cur ? [] : this.ways();
+    return w.length > 1 ? w.map(([, n]) => n) : [];
+  }
+
+  // Нажатие на дорогу в точке p. Возвращает узлы, которые пройдёт линия:
+  // вперёд по нажатой улице до следующей развилки или назад по своей линии до
+  // нажатого места. null — если нажатие мимо дорог, на дорогу, куда отсюда не
+  // попасть без нового выбора, или одинаково близко к двум разным улицам.
+  tapPath(p) {
+    const roads = [], used = new Set(), head = this.head();
+    const add = (a, b, id, path, A = NODES[a], B = NODES[b]) => { used.add(key(a, b)); roads.push({ d: project(p, A, B).d, id, path }); };
+    // Линия чуть зашла на улицу — остальные улицы той же развилки всё ещё доступны.
+    const adj = adjacency(this.stage), side = this.cur ? this.ways(null).filter(w => w[1] !== this.cur.to) : [];
+    [...this.ways(), ...side].forEach((w, i) => {
+      const path = this.cur && i ? w : w.slice(1), end = w.at(-1);
+      // Нажали до закрывающегося участка — линия дойдёт до него и подождёт;
+      // войти на него можно, только нажав на него самого или дальше.
+      const stop = w.findIndex((n, j) => j && isTrigger(this.stage, w[j - 1], n)), short = path.slice(0, path.length - w.length + stop);
+      w.slice(1).forEach((n, j) => add(w[j], n, i, stop > 1 && j + 1 < stop ? short : path, this.cur && !i && !j ? head : undefined));
+      // Касание у дальней развилки — тоже эта улица, даже если палец чуть заехал за неё.
+      for (const n of adj[end]) if (n !== w.at(-2)) roads.push({ d: project(p, NODES[end], lerp(NODES[end], NODES[n], 45 / dist(NODES[end], NODES[n]))).d, id: i, path });
     });
+    const back = this.trail.slice().reverse(), first = this.cur ? 0 : 1;
+    if (this.cur) add(this.cur.to, this.last, 'back', [this.last], head);
+    back.slice(1).forEach((n, i) => {
+      // На своей линии — к ближайшему концу нажатого отрезка, но хотя бы на шаг назад.
+      const near = i >= first && dist(p, NODES[back[i]]) < dist(p, NODES[n]) ? i : i + 1;
+      add(back[i], n, 'back', back.slice(first, near + 1));
+    });
+    for (const [a, b] of openEdges(this.stage)) if (!used.has(key(a, b))) roads.push({ d: project(p, NODES[a], NODES[b]).d, id: null });
+    roads.sort((x, y) => x.d - y.d || (x.id === null) - (y.id === null));
+    const hit = roads.find(r => r.id !== null);
+    if (!hit || hit.d > 56) return null;
+    // Чужая дорога ближе или две доступные почти одинаково близко — не угадываем.
+    if (roads.some(r => r.id === null ? r.d < hit.d - 2 : r.id !== hit.id && r.d < hit.d + 8)) return null;
+    return hit.path;
   }
 }

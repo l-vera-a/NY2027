@@ -1,6 +1,6 @@
 import {
   NODES, VIEW, EXIT, SWAPS, EVENTS, DEAD_END_JOKES, FINALE,
-  Walker, dist, lerp, solution, setLayout, fitLayout, isDeadEnd,
+  Walker, dist, solution, setLayout, fitLayout, isDeadEnd,
 } from './maze.js';
 import { buildWorld, setStage, setBarrier, turnRoad, el, seg, poly } from './scene.js';
 import { sound } from './audio.js';
@@ -64,14 +64,17 @@ function layout() {
   const w = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   const h = box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
   if (w <= 0 || h <= 0) return;
-  let fit = fitLayout(w, h);
-  if (fit.mode !== VIEW.mode || !world.firstChild) {
-    if (S.mode === 'frozen') fit = { mode: VIEW.mode, scale: Math.min(w / VIEW.w, h / VIEW.h) };   // дождёмся конца перестройки
-    else { endDrag(); hideHint(); setLayout(fit.mode); buildWorld(world); applyStage(S.walker.stage); }
+  const fit = fitLayout(w, h), same = world.firstChild && fit.mode === VIEW.mode && Math.abs(fit.h - VIEW.h) < 12;
+  if (!same && S.mode !== 'frozen') {              // во время перестройки карту не перекладываем
+    endDrag(); hideHint(); setLayout(fit.mode, fit.h); buildWorld(world); applyStage(S.walker.stage);
   }
-  scale = fit.scale;
+  scale = Math.min(w / VIEW.w, h / VIEW.h);
   stageBox.style.width = VIEW.w * scale + 'px'; stageBox.style.height = VIEW.h * scale + 'px';
   svg.setAttribute('viewBox', `0 0 ${VIEW.w} ${VIEW.h}`);
+  // Конец линии и точки выбора не мельче, чем нужно глазу: размер в пикселях.
+  const k = Math.max(1, .52 / scale);
+  R.head.setAttribute('r', 9 * k); R.headGlow.setAttribute('r', 17 * k); R.headRing.setAttribute('r', 20 * k);
+  R.dot = k;
   render();
 }
 addEventListener('resize', layout);
@@ -93,13 +96,13 @@ function render() {
   drawHead();
   const ready = S.mode === 'play' && !S.dragging && !S.walking;
   R.headRing.style.display = ready ? '' : 'none';
-  // Светлые точки стоят у ближайшего места выбора на каждой улице, все одинаковые:
-  // это может быть и развилка, и тупик.
+  // Светлые точки — только при настоящем выборе: по одной на каждую улицу
+  // развилки, все одинаковые. Где продолжение одно, точек нет.
   R.taps.replaceChildren();
   if (ready) for (const n of S.walker.choices()) {
     const [cx, cy] = NODES[n];
-    el('circle', { cx, cy, r: 17, fill: '#ffd98a', opacity: '.25' }, R.taps);
-    el('circle', { cx, cy, r: 8, fill: '#fff1c4', class: 'tap-dot', 'data-node': n }, R.taps);
+    el('circle', { cx, cy, r: 17 * R.dot, fill: '#ffd98a', opacity: '.3' }, R.taps);
+    el('circle', { cx, cy, r: 9 * R.dot, fill: '#fff1c4', class: 'tap-dot', 'data-node': n }, R.taps);
   }
 }
 function drawHead() {
@@ -144,10 +147,9 @@ function endDrag() {
 }
 
 function onWalkEvent(e) {
-  if (e.type === 'offroad') return true;        // линия просто стоит, штрафа нет
+  if (e.type === 'attempt') { rebuild(); return false; }   // шаг на участок, который сейчас закроется
   const n = e.node, w = S.walker;
   if (n === EXIT) { finale(); return false; }
-  if (w.stage < 3 && EVENTS[w.stage].node === n) { rebuild(); return false; }
   if (isDeadEnd(w.stage, n)) {                   // обычный тупик: шутка, линия остаётся, можно вернуться
     toast(DEAD_END_JOKES[S.joke++ % DEAD_END_JOKES.length], 4000);
     sound.fx('deadend');
@@ -159,7 +161,8 @@ function onWalkEvent(e) {
 // ---------------- Перестройка ----------------
 // Два отрезка впереди поворачиваются вокруг своих развилок и соединяют другие
 // улицы. Один меняет верный путь, другой — ложный; выглядят они одинаково.
-// Под линией игрока ничего не меняется.
+// Начинается только при попытке войти на закрывающийся участок (Walker.go);
+// линия стоит перед ним, и под ней ничего не меняется.
 function rebuild() {
   const w = S.walker, k = w.stage, ev = EVENTS[k];
   S.mode = 'frozen'; endDrag(); hideHint();
@@ -225,51 +228,63 @@ function toMap(e) {
   return [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale];
 }
 
-// Нажатие ведёт линию вперёд до выбранной точки, но не дальше ближайшей
-// развилки, или назад по уже пройденному пути.
+// Нажатие на дорогу ведёт линию по ней до следующей развилки, нажатие на свою
+// линию — назад до этого места. Идёт теми же шагами Walker.go, что и ведение.
 function walkAlong(path) {
-  if (!path.length || !S.walking || S.mode !== 'play') { S.walking = false; render(); return; }
-  const from = S.walker.head(), node = path[0], to = NODES[node];
-  let prev = from, stop = false;
-  render();
-  tween(80 + dist(from, to) * 1.3, p => {
-    if (stop || S.mode !== 'play') return;
-    const q = lerp(from, to, p), w = S.walker;
-    w.drag(prev, q, e => { if (e.type === 'arrive') stop = onWalkEvent(e) === false || S.mode !== 'play'; return false; });
-    prev = q; render();
+  const w = S.walker, node = path[0];
+  if (node == null || !S.walking || S.mode !== 'play') { S.walking = false; render(); return; }
+  const back = w.cur && node === w.last, a = back ? w.cur.to : w.last;
+  const t0 = !w.cur ? 0 : back ? 1 - w.cur.t : w.cur.t;
+  let going = true;
+  tween(60 + dist(NODES[a], NODES[node]) * (1 - t0) * 1.2, p => {
+    if (!going || S.mode !== 'play') return;
+    going = p < 1 ? w.go([], [a, node], t0 + (1 - t0) * p, onWalkEvent) : w.go([node], null, 0, onWalkEvent);
+    render();
   }, () => {
-    if (stop || S.walker.last !== node || S.walker.cur) { S.walking = false; render(); } else walkAlong(path.slice(1));
+    if (going) walkAlong(path.slice(1)); else { S.walking = false; render(); }
   });
 }
+function tapRoad(p) {
+  const path = S.walker.tapPath(p);
+  if (path) { S.walking = true; render(); walkAlong(path); }
+}
 
+const SLOP = 7;                                    // меньше этого сдвига, px, — нажатие, а не ведение
 svg.addEventListener('pointerdown', e => {
   if (S.mode !== 'play' || S.dragging || S.walking) return;
-  const p = toMap(e), head = S.walker.head(), reach = Math.max(38, 22 / scale);
-  // Рядом с концом линии — ведение; ближе к другой светлой точке — нажатие.
-  const target = Object.keys(NODES).map(n => [dist(p, NODES[n]), n]).sort((a, b) => a[0] - b[0])[0];
-  if (dist(p, head) <= reach && dist(p, head) <= target[0] + 12) {
-    e.preventDefault();
-    S.dragging = true; S.pid = e.pointerId; S.last = p;
-    svg.setPointerCapture(e.pointerId);
-    render();
-    return;
-  }
-  const path = target[0] <= 54 && S.walker.tapPath(target[1]);
-  if (path) { e.preventDefault(); S.walking = true; walkAlong(path); }
+  e.preventDefault();
+  const p = toMap(e), head = S.walker.head();
+  if (dist(p, head) * scale > 24) { tapRoad(p); return; }
+  // Палец у конца линии: начнётся ведение, а если он не сдвинется — это нажатие.
+  // Палец редко попадает точно в конец линии; эта поправка тает по мере движения.
+  S.dragging = true; S.pid = e.pointerId; S.moved = false; S.travel = 0;
+  S.start = p; S.finger = p; S.last = head; S.off = [p[0] - head[0], p[1] - head[1]];
+  svg.setPointerCapture(e.pointerId);
+  render();
 });
 
 svg.addEventListener('pointermove', e => {
   if (!S.dragging || e.pointerId !== S.pid || S.mode !== 'play') return;
   const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
   for (const ev of (list.length ? list : [e])) {
-    const p = toMap(ev);
+    const f = toMap(ev);
+    if (!S.moved && dist(f, S.start) * scale < SLOP) continue;
+    S.moved = true; S.travel += dist(f, S.finger); S.finger = f;
+    const k = Math.max(0, 1 - S.travel / 120), p = [f[0] - S.off[0] * k, f[1] - S.off[1] * k];
     S.walker.drag(S.last, p, onWalkEvent);
     S.last = p;
     if (!S.dragging || S.mode !== 'play') break;
   }
   render();
 });
-for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+svg.addEventListener('pointerup', e => {
+  if (!S.dragging || e.pointerId !== S.pid) return;
+  const tap = !S.moved && S.start;
+  if (S.mode === 'play') S.walker.settle(13 / scale, onWalkEvent);
+  endDrag();
+  if (tap && S.mode === 'play') tapRoad(tap);
+});
+for (const type of ['pointercancel', 'lostpointercapture']) {
   svg.addEventListener(type, e => { if (S.dragging && e.pointerId === S.pid) endDrag(); });
 }
 
