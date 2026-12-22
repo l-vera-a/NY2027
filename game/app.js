@@ -52,7 +52,7 @@ const S = {
   mode: 'splash',            // splash | play | frozen | finale
   walker: new Walker(0),
   dragging: false, pid: null, last: null, walking: false,
-  best: 0, idle: 0, hint: false, joke: 0,
+  best: 0, idle: 0, hint: false, joke: 0, deadAt: null,
 };
 const HINT_AFTER = 12000;
 
@@ -95,6 +95,7 @@ function render() {
   const d = poly(pts.length > 1 ? pts : [pts[0], pts[0]]);
   R.line.forEach(p => p.setAttribute('d', d));
   drawHead();
+  if (S.deadAt && dist(S.walker.head(), NODES[S.deadAt]) > 45) S.deadAt = null;   // ушли из тупика
   const ready = S.mode === 'play' && !S.dragging && !S.walking;
   R.headRing.style.display = ready ? '' : 'none';
   // Светлые точки — только при настоящем выборе: по одной на каждую улицу
@@ -184,7 +185,8 @@ function onWalkEvent(e) {
   if (n === EXIT) { finale(); return false; }
   if (isDeadEnd(w.stage, n)) {                   // обычный тупик: шутка, линия остаётся, можно вернуться
     showNote(DEAD_END_JOKES[S.joke++ % DEAD_END_JOKES.length]);
-    sound.fx('deadend');
+    if (S.deadAt !== n) sound.fx('deadend');     // дрожание пальца у тупика звук не повторяет
+    S.deadAt = n;
   }
   noteProgress();
   return true;
@@ -220,7 +222,7 @@ function turnRoads(k, ev) {
     R.flash.replaceChildren(); R.flash.setAttribute('opacity', 1);
     const board = $('#board');
     board.classList.remove('shake'); void board.offsetWidth; board.classList.add('shake');
-    if (ev.kind !== 'turn') sound.fx('gate');
+    if (ev.kind === 'gate') sound.fx('gate');      // калитка есть только в первой перестройке
     mine.forEach(i => setBarrier(i, true));
     const arms = mine.map(i => glow(SWAPS[i].now, i, '#ffe9a8'));
     tween(1200, p => mine.forEach((i, j) => {     // 2. поворот
@@ -239,7 +241,6 @@ function turnRoads(k, ev) {
 // ---------------- Финал ----------------
 function finale() {
   S.mode = 'finale'; endDrag(); hideHint(); hideNote();
-  sound.fx('bells');
   const L = R.core.getTotalLength();
   R.runner.setAttribute('opacity', .95);
   tween(3600, p => {                              // свет пробегает весь путь, он проходит через весь городок
@@ -253,20 +254,21 @@ function finale() {
       $('#fin-body').textContent = FINALE.body;
       $('#fin-wish').textContent = FINALE.wish;
       $('#finale').hidden = false;
+      sound.fx('bells');
       $('#again').focus({ preventScroll: true });
     });
   });
 }
 
 function restart() {
-  clearClock();
+  clearClock(); sound.stopFx();
   $('#finale').hidden = true;
   $('#toast').classList.remove('show'); $('#event').classList.remove('show'); hideNote();
   R.veil.setAttribute('opacity', 0);
   world.classList.remove('lit-city');
   R.flash.replaceChildren();
   S.walker = new Walker(0);
-  Object.assign(S, { mode: 'play', best: 0, idle: 0, joke: 0, walking: false });
+  Object.assign(S, { mode: 'play', best: 0, idle: 0, joke: 0, walking: false, deadAt: null });
   hideHint(); applyStage(0); layout();
 }
 
