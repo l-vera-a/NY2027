@@ -1,6 +1,6 @@
-// Расстановка декораций. Строится из карты детерминированно (одно и то же при
-// каждом запуске); tests/verify.mjs проверяет, что ничто не стоит на дорожках.
-import { VIEW, NODES, FIXED, CHOICES, DEAD, DEAD_ENDS, DISTRICTS, isOldPassage, dist, lerp } from './maze.js';
+// Расстановка декораций для текущего расположения карты. Одинакова при каждом
+// запуске; tests/verify.mjs проверяет, что ничто не стоит на дорожках.
+import { VIEW, NODES, ALL_EDGES, SWAPS, DISTRICTS, START, EXIT, dist, lerp } from './maze.js';
 
 export function rnd(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 export function segDist(p, a, b) {
@@ -8,71 +8,85 @@ export function segDist(p, a, b) {
   const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)));
   return Math.hypot(a[0] + dx * t - p[0], a[1] + dy * t - p[1]);
 }
-const angle = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
-const ALL = [...FIXED, ...DEAD, ...CHOICES.flat()];
-export const roadDist = (p, skip) => Math.min(...ALL.filter(e => !skip || !e.includes(skip)).map(([a, b]) => segDist(p, NODES[a], NODES[b])));
+export const angle = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+export const roadDist = p => Math.min(...ALL_EDGES.map(([a, b]) => segDist(p, NODES[a], NODES[b])));
 
-// Река: пологая волна во всю ширину второго района.
-const riverY = x => 1612 + Math.sin(x / 150) * 9;
-export const RIVER = Array.from({ length: 32 }, (_, i) => [i * 40 - 20, riverY(i * 40 - 20)]);
-
-// Мосты — везде, где дорожка пересекает реку.
-export const BRIDGES = [];
-const addBridges = (edges, choice) => {
-  for (const [a, b] of edges) {
-    const A = NODES[a], B = NODES[b];
-    if ((A[1] - riverY(A[0])) * (B[1] - riverY(B[0])) >= 0) continue;
-    let lo = 0, hi = 1;
-    for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2, p = lerp(A, B, m); if ((p[1] - riverY(p[0])) * (A[1] - riverY(A[0])) > 0) lo = m; else hi = m; }
-    const slope = Math.abs(B[1] - A[1]) / dist(A, B);
-    BRIDGES.push({ p: lerp(A, B, lo), angle: angle(A, B), len: Math.min(96, 58 / slope), choice });
-  }
-};
-addBridges([...FIXED, ...DEAD], null);
-CHOICES.forEach((c, i) => addBridges(c, i));
-
-// Преграды: одна на закрытый старый проход, у развилки, в конце короткого пенька.
-export const STUB = 56;
-export const BARRIERS = CHOICES.flatMap((c, i) => {
-  if (!isOldPassage(i)) return [];
-  const [A, B] = c[0].map(n => NODES[n]);
-  return [{ choice: i, p: lerp(A, B, (STUB + 8) / dist(A, B)), angle: angle(A, B) }];
-});
-
-// Фонари
-export const LAMPS = [];
-ALL.forEach(([a, b], i) => {
-  if (i % 2) return;
-  const A = NODES[a], B = NODES[b], L = dist(A, B), side = i % 4 ? 1 : -1, m = lerp(A, B, 0.5);
-  const p = [m[0] - (B[1] - A[1]) / L * side * 31, m[1] + (B[0] - A[0]) / L * side * 31];
-  if (roadDist(p) > 27 && Math.abs(p[1] - riverY(p[0])) > 40) LAMPS.push(p);
-});
-
-export const SCENERY = [];
-// Ложные ветви приводят к крыльцу дома. Такие же дома стоят и вдоль верной дороги.
-for (const n of DEAD_ENDS) SCENERY.push({ type: 'house', x: NODES[n][0], y: NODES[n][1] - 46, r: 34, s: 1.35, leaf: n });
-
-const rand = rnd(77);
-const KINDS = [
-  ['house', 'house', 'house', 'fir', 'birch', 'church'],
-  ['birch', 'birch', 'house', 'house', 'fir', 'fir'],
-  ['fir', 'fir', 'fir', 'house', 'birch', 'house'],
-];
-const SIZE = { house: 34, church: 44, fir: 21, birch: 21 };
-export function clear(o) {
-  const top = o.type === 'church' ? 80 : 26;         // высокие предметы не должны закрывать дорожку за собой
-  return roadDist([o.x, o.y], o.leaf) >= o.r + 24 && roadDist([o.x, o.y - top * o.s], o.leaf) >= 30;
+// На сколько градусов поворачивается сменный отрезок: от нового положения к старому.
+export function swing(s) {
+  const d = angle(NODES[s.u], NODES[s.v]) - angle(NODES[s.u], NODES[s.w]);
+  const r = ((d + 540) % 360) - 180;
+  if (Math.abs(r) < 120) return r;
+  // Почти разворот: поворачиваем через ту сторону, что ближе к середине карты.
+  const u = NODES[s.u], a0 = angle(u, NODES[s.w]), far = t => { const a = (a0 + t / 2) * Math.PI / 180; return dist([u[0] + Math.cos(a) * 90, u[1] + Math.sin(a) * 90], [VIEW.w / 2, VIEW.h / 2]); };
+  const other = r - Math.sign(r) * 360;
+  return far(r) <= far(other) ? r : other;
 }
-let churches = 0;
-for (let i = 0; i < 6000 && SCENERY.length < 190; i++) {
-  const x = 26 + rand() * (VIEW.w - 52), y = 70 + rand() * (VIEW.h - 100);
-  const d = y > NODES[DISTRICTS[0].to][1] ? 0 : y > NODES[DISTRICTS[1].to][1] ? 1 : 2;
-  const type = KINDS[d][Math.floor(rand() * 6)];
-  if (type === 'church' && churches) continue;
-  const s = 1.05 + rand() * 0.3, o = { type, x, y, s, r: SIZE[type] * s, flip: rand() < 0.5 };
-  if (!clear(o) || Math.abs(y - riverY(x)) < o.r + 34) continue;
-  if (dist([x, y], [NODES.X[0], 90]) < 110 || dist([x, y], [NODES.S[0], VIEW.h - 100]) < 120) continue;
-  if (SCENERY.some(q => dist([q.x, q.y], [x, y]) < q.r + o.r + 8)) continue;
-  if (type === 'church') churches++;
-  SCENERY.push(o);
+
+export const STUB = 30;       // короткий остаток закрытого отрезка у развилки v
+const SIZE = { house: 34, church: 44, fir: 21, birch: 21 };
+const TOP = { house: 34, church: 96, fir: 34, birch: 32 };
+export function clear(o) {
+  return roadDist([o.x, o.y]) >= SIZE[o.type] * o.s * .8 + 21 && roadDist([o.x, o.y - TOP[o.type] * o.s]) >= 23 && roadDist([o.x, o.y + 22 * o.s]) >= 23;
+}
+
+export function buildScenery() {
+  const tall = VIEW.mode === 'tall', rand = rnd(77);
+  // Граница между районами: середина отрезка, который их соединяет.
+  const border = k => {
+    const [a, b] = [NODES[DISTRICTS[k].to], NODES[DISTRICTS[k + 1].from]], at = lerp(a, b, .5);
+    const mid = tall ? 1240 - (350 + k * 400 + k * 25 + 12) : 100 + 350 + k * 400 + k * 25 + 12;
+    return { mid, at, angle: angle(a, b) };
+  };
+  const rv = border(0), wave = t => rv.mid + Math.sin(t / 120) * 4;
+  const river = Array.from({ length: 48 }, (_, i) => { const t = i * 30 - 20; return tall ? [t, wave(t)] : [wave(t), t]; });
+  const nearRiver = (p, r) => Math.abs((tall ? p[1] : p[0]) - rv.mid) < 26 + r;
+
+  const barriers = SWAPS.map((s, i) => {
+    const V = NODES[s.v], U = NODES[s.u];
+    return { swap: i, p: lerp(V, U, (STUB + 5) / dist(U, V)), angle: angle(V, U) };
+  });
+
+  // Место, которое занимают ворота, и полоса, по которой поворачиваются дорожки.
+  const gates = gatePlaces();
+  const sweep = SWAPS.flatMap(s => {
+    const u = NODES[s.u], a0 = angle(u, NODES[s.w]), d = swing(s);
+    return [.25, .5, .75].map(t => { const a = (a0 + d * t) * Math.PI / 180; return [u, [u[0] + Math.cos(a) * 95, u[1] + Math.sin(a) * 95]]; });
+  });
+
+  const things = [];
+  const add = (type, x, y, s, pad = 3) => {
+    const o = { type, x: Math.round(x), y: Math.round(y), s: +s.toFixed(2), r: SIZE[type] * s, flip: rand() < .5 };
+    if (x < o.r || x > VIEW.w - o.r || y < TOP[type] * s || y > VIEW.h - 24 * s) return false;
+    if (!clear(o) || nearRiver([x, y], o.r) || nearRiver([x, y - TOP[type] * s], 0)) return false;
+    if (gates.some(g => Math.abs(x - g.x) < 40 + o.r && y > g.y - 45 - o.r * .5 && y - TOP[type] * s < g.y + 55)) return false;
+    if (sweep.some(([a, b]) => segDist([x, y], a, b) < o.r * .8 + 18)) return false;
+    if (barriers.some(b => dist(b.p, [x, y]) < o.r + 18)) return false;
+    if (things.some(q => dist([q.x, q.y], [x, y]) < (q.r + o.r) * .95 + pad)) return false;
+    if (things.some(q => q.type === 'church' && dist([q.x, q.y - 60 * q.s], [x, y]) < o.r + 16)) return false;   // не под колокольней
+    things.push(o); return true;
+  };
+  // Ряд ёлок между вторым и третьим районом
+  const fr = border(1);
+  for (let t = 14; t < (tall ? VIEW.w : VIEW.h); t += 31) add('fir', ...(tall ? [t, fr.mid + 3] : [fr.mid, t]), .72, -3);
+  for (let i = 0; i < 1500 && !add('church', rand() * VIEW.w, rand() * VIEW.h, .78); i++);
+  const mix = ['house', 'house', 'fir', 'birch', 'house', 'fir'];
+  for (const [s, tries] of [[1.15, 500], [.95, 700], [.8, 1000], [.68, 1600], [.56, 2600]])
+    for (let i = 0; i < tries; i++) add(mix[Math.floor(rand() * mix.length)], rand() * VIEW.w, rand() * VIEW.h, s * (.95 + rand() * .1), 5);
+
+  const lamps = [];
+  ALL_EDGES.forEach(([a, b], i) => {
+    if (i % 4) return;
+    const A = NODES[a], B = NODES[b], L = dist(A, B), m = lerp(A, B, .5);
+    const p = [m[0] - (B[1] - A[1]) / L * 30, m[1] + (B[0] - A[0]) / L * 30];
+    if (roadDist(p) > 27 && !nearRiver(p, 10) && !things.some(q => dist([q.x, q.y], p) < q.r + 9) && !sweep.some(([x, y]) => segDist(p, x, y) < 26) && !barriers.some(q => dist(q.p, p) < 26)) lamps.push(p);
+  });
+  return { things, lamps, barriers, river, bridge: { p: tall ? [rv.at[0], wave(rv.at[0])] : [wave(rv.at[1]), rv.at[1]], angle: rv.angle }, gates };
+}
+
+// Ворота: x — середина, y — верх пролёта (высота пролёта 46), road — подъезд.
+function gatePlaces() {
+  const [sx, sy] = NODES[START], [ex, ey] = NODES[EXIT];
+  return VIEW.mode === 'tall'
+    ? [{ x: sx, y: sy + 50, year: '2026', road: [[sx, sy], [sx, VIEW.h + 30]] }, { x: ex, y: ey - 48, year: '2027', portal: true, road: null }]
+    : [{ x: sx - 52, y: sy - 38, year: '2026', road: [[sx, sy], [-30, sy]] }, { x: ex + 52, y: ey - 38, year: '2027', portal: true, road: [[ex, ey], [ex + 52, ey]] }];
 }
