@@ -7,7 +7,20 @@
 <title>Ну что, в 2027?</title>
 <meta name="description" content="Маршрут построен. Но это не точно.">
 <link rel="preload" href="assets/splash.jpg" as="image">
-<link rel="stylesheet" href="game/style.css">
+<link rel="stylesheet" href="game/style.css?v=52cd9e55">
+<!-- версии проставляет tools/stamp.mjs -->
+<script type="importmap">
+{
+  "imports": {
+    "./game/app.js": "./game/app.js?v=0f30fcd4",
+    "./game/audio.js": "./game/audio.js?v=42078f29",
+    "./game/film.js": "./game/film.js?v=9b637ab5",
+    "./game/maze.js": "./game/maze.js?v=b528b137",
+    "./game/scene.js": "./game/scene.js?v=6b62c091",
+    "./game/scenery.js": "./game/scenery.js?v=06ca50e0"
+  }
+}
+</script>
 </head>
 <body>
 <canvas id="snow" aria-hidden="true"></canvas>
@@ -55,11 +68,11 @@
 
 <section id="film" class="film" hidden aria-label="Мультфильм">
   <div class="film-frame">
-    <video src="assets/deer_start.mp4" preload="none" playsinline webkit-playsinline disablepictureinpicture disableremoteplayback></video>
+    <video src="assets/deer_start.mp4?v=f3c481e3" preload="none" playsinline webkit-playsinline disablepictureinpicture disableremoteplayback></video>
     <button id="film-play" class="gold-btn small" type="button" hidden>Смотреть мультик</button>
   </div>
 </section>
 
-<script type="module" src="game/app.js"></script>
+<script type="module" src="game/app.js?v=0f30fcd4"></script>
 </body>
 </html>

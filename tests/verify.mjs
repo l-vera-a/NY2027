@@ -3,6 +3,8 @@ import {
   NODES, VIEW, isTrigger, START, EXIT, DISTRICTS, TRIGGERS, SWAPS, ALL_EDGES, key, setLayout, fitLayout,
   openEdges, adjacency, simplePaths, solution, isDeadEnd, Walker, dist, lerp,
 } from '../game/maze.js';
+import { readFileSync } from 'node:fs';
+import { stamp } from '../tools/stamp.mjs';
 import { buildScenery, clear, roadDist, segDist } from '../game/scenery.js';
 
 let failed = 0, passed = 0;
@@ -181,6 +183,10 @@ for (const [label, w, h, mode, min] of [['маленький телефон', 32
   const step = Math.min(...ALL_EDGES.map(e => dist(...e.map(n => NODES[n])))) * f.scale;
   check(`${label} ${w}×${h}: ${f.mode}, соседние узлы не ближе ${step.toFixed(0)} px (≥ ${min})`, f.mode === mode && step >= min);
 }
+
+console.log('\n8. Версии файлов');
+const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8').replace(/\r/g, '');
+check('версии в index.html соответствуют файлам (иначе: node tools/stamp.mjs)', stamp(html) === html);
 
 console.log(`\nИтого: ${passed} пройдено, ${failed} провалено`);
 process.exit(failed ? 1 : 0);
