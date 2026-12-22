@@ -1,6 +1,6 @@
 // Расстановка декораций для текущего расположения карты. Одинакова при каждом
 // запуске; tests/verify.mjs проверяет, что ничто не стоит на дорожках.
-import { VIEW, NODES, ALL_EDGES, SWAPS, DISTRICTS, START, EXIT, dist, lerp } from './maze.js';
+import { VIEW, NODES, ALL_EDGES, borderAt, adjacency, SWAPS, DISTRICTS, START, EXIT, dist, lerp } from './maze.js';
 
 export function rnd(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 export function segDist(p, a, b) {
@@ -34,8 +34,7 @@ export function buildScenery() {
   // Граница между районами: середина отрезка, который их соединяет.
   const border = k => {
     const [a, b] = [NODES[DISTRICTS[k].to], NODES[DISTRICTS[k + 1].from]], at = lerp(a, b, .5);
-    const mid = tall ? 1240 - (350 + k * 400 + k * 25 + 12) : 100 + 350 + k * 400 + k * 25 + 12;
-    return { mid, at, angle: angle(a, b) };
+    return { mid: borderAt(k), at, angle: angle(a, b) };
   };
   const rv = border(0), wave = t => rv.mid + Math.sin(t / 120) * 4;
   const river = Array.from({ length: 48 }, (_, i) => { const t = i * 30 - 20; return tall ? [t, wave(t)] : [wave(t), t]; });
@@ -53,6 +52,8 @@ export function buildScenery() {
     return [.25, .5, .75].map(t => { const a = (a0 + d * t) * Math.PI / 180; return [u, [u[0] + Math.cos(a) * 95, u[1] + Math.sin(a) * 95]]; });
   });
 
+  // У развилок декора нет: там палец выбирает дорогу.
+  const forks = Object.keys(NODES).filter(n => [0, 1, 2, 3].some(s => adjacency(s)[n].length > 2)).map(n => NODES[n]);
   const things = [];
   const add = (type, x, y, s, pad = 3) => {
     const o = { type, x: Math.round(x), y: Math.round(y), s: +s.toFixed(2), r: SIZE[type] * s, flip: rand() < .5 };
@@ -60,6 +61,7 @@ export function buildScenery() {
     if (!clear(o) || nearRiver([x, y], o.r) || nearRiver([x, y - TOP[type] * s], 0)) return false;
     if (gates.some(g => Math.abs(x - g.x) < 40 + o.r && y > g.y - 45 - o.r * .5 && y - TOP[type] * s < g.y + 55)) return false;
     if (sweep.some(([a, b]) => segDist([x, y], a, b) < o.r * .8 + 18)) return false;
+    if (forks.some(f => dist(f, [x, y]) < o.r * .8 + 38 || dist(f, [x, y - TOP[type] * s]) < 34)) return false;
     if (barriers.some(b => dist(b.p, [x, y]) < o.r + 18)) return false;
     if (things.some(q => dist([q.x, q.y], [x, y]) < (q.r + o.r) * .95 + pad)) return false;
     if (things.some(q => q.type === 'church' && dist([q.x, q.y - 60 * q.s], [x, y]) < o.r + 16)) return false;   // не под колокольней

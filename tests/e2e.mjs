@@ -1,13 +1,13 @@
 // Сквозная проверка в браузере: node tests/e2e.mjs
-// Компьютер (мышь) и телефон (касание) проходят игру одновременно; рядом
+// Три телефона (касание) и компьютер (мышь) проходят игру одновременно; рядом
 // проверяется, что поле целиком помещается в окнах разных размеров.
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { solution, simplePaths, adjacency, isDeadEnd, START, EVENTS, SWAPS, DISTRICTS } from '../game/maze.js';
+import { solution, simplePaths, adjacency, isDeadEnd, START, EXIT, EVENTS, TRIGGERS, SWAPS, DISTRICTS } from '../game/maze.js';
 
-const { chromium, devices } = createRequire(import.meta.url)('playwright');
+const { chromium } = createRequire(import.meta.url)('playwright');
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 8099, URL_ = `http://localhost:${PORT}/`;
 const server = spawn(process.execPath, [join(root, 'tools/serve.mjs'), String(PORT)], { stdio: 'ignore' });
@@ -30,50 +30,61 @@ const whole = page => page.evaluate(() => {
     document.documentElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth;
 });
 
-async function play(label, opts, input) {
+// how: 'tap' — только нажатия, 'draw' — ведение с неровной рукой, 'mix' — попеременно
+async function play(label, name, opts, how) {
   const { check, done } = report(label);
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
     const ctx = await browser.newContext(opts), page = await ctx.newPage(), errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(URL_);
-    const cdp = input === 'touch' ? await ctx.newCDPSession(page) : null;
-    const st = () => page.evaluate(() => { const S = __ny2027.S; return { trail: S.walker.trail.join('-'), last: S.walker.last, mid: !!S.walker.cur, stage: S.walker.stage, mode: S.mode }; });
+    const cdp = opts.hasTouch ? await ctx.newCDPSession(page) : null;
+    const st = () => page.evaluate(() => { const S = __ny2027.S; return { trail: S.walker.trail.join('-'), last: S.walker.last, mid: !!S.walker.cur, stage: S.walker.stage, mode: S.mode, dots: [...document.querySelectorAll('.tap-dot')].map(d => d.dataset.node) }; });
     const scr = n => page.evaluate(n => __ny2027.toScreen(n), n);
     const toast = () => page.$eval('#toast', t => t.classList.contains('show') ? t.textContent : '');
     const until = (fn, arg, timeout = 9000) => page.waitForFunction(fn, arg, { timeout, polling: 50 }).then(() => true, () => false);
-    const idle = () => until(() => !__ny2027.S.walking && __ny2027.S.mode !== 'frozen');
-    const shot = name => page.screenshot({ path: join(root, `tests/last-${input}-${name}.png`) });
+    const shot = n => page.screenshot({ path: join(root, `tests/last-${name}-${n}.png`) });
     const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
     const down = ([x, y]) => cdp ? touch('touchStart', [{ x, y, id: 1 }]) : page.mouse.move(x, y).then(() => page.mouse.down());
     const move = ([x, y]) => cdp ? touch('touchMove', [{ x, y, id: 1 }]) : page.mouse.move(x, y);
     const up = () => cdp ? touch('touchEnd', []) : page.mouse.up();
+    const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    // Ведение одним жестом: палец начинает на 8 px мимо линии и срезает углы.
     async function draw(nodes, part = 1) {
-      let at = await scr('@head'); await down(at);
-      for (const [i, n] of nodes.entries()) {
-        const to = await scr(n), q = i === nodes.length - 1 ? part : 1, from = at;
-        for (let k = 1; k <= 6; k++) { at = [from[0] + (to[0] - from[0]) * q * k / 6, from[1] + (to[1] - from[1]) * q * k / 6]; await move(at); }
+      const pts = [await scr('@head')]; for (const n of nodes) pts.push(await scr(n));
+      if (part < 1) pts[pts.length - 1] = mix(pts.at(-2), pts.at(-1), part);
+      await down([pts[0][0] + 6, pts[0][1] - 5]);
+      for (let i = 1; i < pts.length; i++) {
+        const last = i === pts.length - 1;
+        for (const t of [.2, .45, .7, ...(last ? [.85, 1] : [])]) await move(mix(pts[i - 1], pts[i], t));
       }
-      await sleep(80); await up(); await sleep(40);
+      await sleep(60); await up(); await sleep(40);
     }
-    async function tap(n) { await down(await scr(n)); await up(); await sleep(50); await until(() => !__ny2027.S.walking); }
-    // Дойти до узла: ведением или нажатиями по светлым точкам.
-    async function go(to, how) {
+    async function tapAt(p) { await down(p); await up(); await sleep(50); await until(() => !__ny2027.S.walking); }
+    let turn = 0;
+    // Дойти до узла to, не дальше.
+    async function go(to) {
       for (let guard = 0; guard < 40; guard++) {
-        const s = await st(); if (s.last === to && !s.mid) return;
-        const path = simplePaths(s.stage, s.last, to)[0];
-        if (how === 'draw') await draw(path.slice(1));
-        else {
-          const dots = await page.$$eval('.tap-dot', d => d.map(x => x.dataset.node)), back = s.trail.split('-');
-          await tap(back.includes(to) ? to : path.slice(1).find(n => dots.includes(n) || n === to) || path[1]);
-        }
-        if ((await st()).last === s.last && !s.mid) { check(`ход ${s.last} → ${to} (${how})`, false, JSON.stringify(await st())); return; }
+        const s = await st(); if ((s.last === to && !s.mid) || s.mode !== 'play') return s;
+        const path = simplePaths(s.stage, s.last, to)[0], byTap = how === 'tap' || (how === 'mix' && turn++ % 2);
+        if (byTap) {
+          const mine = s.trail.split('-');
+          if (mine.includes(to)) await tapAt(await scr(to));
+          else await tapAt(mix(await scr('@head'), await scr(path[1]), .75));   // в дорогу, а не в узел
+        } else await draw(path.slice(1, 7));
+        const e = await st();
+        if (e.last === s.last && e.mid === s.mid && e.mode === 'play') { check(`ход ${s.last} → ${to}`, false, JSON.stringify(e)); return e; }
       }
     }
+    const pathOpen = () => page.evaluate(async () => { const m = await import('/game/maze.js'), w = __ny2027.S.walker; return m.simplePaths(w.stage, w.last).length === 1 && w.trail.slice(1).every((n, i) => m.adjacency(w.stage)[w.trail[i]].includes(n)); });
 
-    check('заставка: утверждённые тексты и общий вид', await page.evaluate(() =>
-      document.querySelector('.title').textContent.replace(/\s/g, ' ') === 'Ну что, в 2027?' && document.querySelector('.subtitle').textContent === 'Маршрут построен. Но это не точно.' &&
-      document.querySelector('#go').textContent === 'Пойти' && document.querySelector('.splash-art img').naturalWidth > 0));
+    check('масштаб страницы 100%', await page.evaluate(() => visualViewport.scale === 1 && innerWidth === screen.width || innerWidth >= 1280));
+    check('заставка: тексты, картинка и кнопка целиком на экране', await page.evaluate(() => {
+      const ok = s => { const r = document.querySelector(s).getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; };
+      return document.querySelector('.title').textContent.replace(/\s/g, ' ') === 'Ну что, в 2027?' && document.querySelector('.subtitle').textContent === 'Маршрут построен. Но это не точно.' &&
+        document.querySelector('.splash-art img').naturalWidth > 0 && ['.title', '.subtitle', '#go'].every(ok);
+    }));
+    await shot('splash');
     const pressed = () => page.$eval('#splash .sound-toggle', b => b.getAttribute('aria-pressed'));
     await page.click('#splash .sound-toggle'); const off = await pressed();
     await page.click('#splash .sound-toggle'); check('переключатель звука', off === 'false' && await pressed() === 'true');
@@ -81,72 +92,84 @@ async function play(label, opts, input) {
     check('весь лабиринт, 2026 и 2027 видны сразу, прокрутки нет', await whole(page));
     const frame = () => page.evaluate(() => { const w = document.querySelector('#world'), r = w.getBoundingClientRect(); return [w.getAttribute('viewBox'), r.x, r.y, r.width, document.querySelector('#map').getAttribute('viewBox')].join(); });
     const frame0 = await frame();
-    await shot('0');
+    await shot('game');
 
-    const far = solution(0)[4];
-    await tap(far); check('касание далёкого узла ничего не делает', (await st()).trail === START);
-    await draw([solution(0)[6]]); check('бросок напрямик не прыгает через дворы', !(await st()).trail.includes(solution(0)[6]));
-    await go(START, 'tap');
-    await draw([solution(0)[1]], .5);
-    check('после отпускания линия остаётся посреди дорожки', (await st()).mid);
-    await tap(solution(0)[1]); check('касание продолжает линию с середины', (await st()).last === solution(0)[1] && !(await st()).mid);
-
-    const joke = /По предварительным данным|осознания ошибки|Навигатор уверен|искать план В/;
-    for (let k = 0; k < 3; k++) {
-      // Тупик: ветвь от развилки перед точкой перестройки
-      const sol = solution(k), adj = adjacency(k), e = sol.indexOf(EVENTS[k].node), start = k ? sol.indexOf(DISTRICTS[k].from) : 0;
-      const fork = sol.slice(start, e).findLast((n, i) => adj[n].some(m => !sol.includes(m)));
-      let leaf = adj[fork].find(m => !sol.includes(m)), prev = fork;
-      while (!isDeadEnd(k, leaf)) [prev, leaf] = [leaf, adj[leaf].find(m => m !== prev)];
-      await go(leaf, k === 1 ? 'draw' : 'tap');
-      const s1 = await st(); await sleep(1500); const s2 = await st();
-      check(`район ${k + 1}: тупик ${leaf} — шутка и никакого штрафа, линия на месте`, joke.test(await toast()) && s1.last === leaf && s2.trail === s1.trail && s2.mode === 'play', JSON.stringify(s2));
-      await go(fork, k === 1 ? 'draw' : 'tap'); check(`район ${k + 1}: возврат к развилке ${fork}`, (await st()).last === fork);
-
-      await go(EVENTS[k].node, k === 1 ? 'draw' : 'tap');
-      const s = await st(), mine = SWAPS.map((_, i) => i).filter(i => SWAPS[i].k === k);
-      check(`перестройка ${k + 1}: реплика и заморозка`, await toast() === EVENTS[k].text && s.mode === 'frozen' && s.stage === k + 1, await toast());
-      check(`перестройка ${k + 1}: дорожки поворачиваются на глазах`, await until(i => /rotate\((?!0\.00)/.test(document.querySelector(`[data-swap="${i}"][data-kind="now"]`).getAttribute('transform') || ''), mine[0]));
-      await sleep(350); await shot(`${k + 1}-turn`);
-      check(`перестройка ${k + 1}: обе новые дорожки подсвечены одинаково`, await until(ids => {
-        const g = document.querySelector('.flash'), by = i => [...g.children].filter(p => p.dataset.swap === String(i)).map(p => ['stroke', 'stroke-width', 'opacity'].map(x => p.getAttribute(x)).join()).join(';');
-        return +g.getAttribute('opacity') > .7 && by(ids[0]).includes('ffe9a8') && by(ids[0]) === by(ids[1]);
-      }, mine));
-      await shot(`${k + 1}`);
-      check(`перестройка ${k + 1}: старый отрезок исчез, новый открыт, преграда одна`, await page.evaluate(ids => ids.every(i => {
-        const op = kind => [...document.querySelectorAll(`[data-swap="${i}"][data-kind="${kind}"]`)].map(g => g.getAttribute('opacity'));
-        return op('old').length === 5 && op('old').every(x => x === '0') && op('now').every(x => x === '1') && document.querySelectorAll(`.barrier-slot[data-swap="${i}"][opacity="1"]`).length === 1;
-      }), mine));
-      await idle();
-      check(`перестройка ${k + 1}: линия игрока не тронута`, (await st()).trail === s.trail && (await st()).mode === 'play');
-      const sw = SWAPS[mine[0]], at = [sw.u, sw.v].includes(EVENTS[k].node);
-      if (at) { await draw([sw.u === EVENTS[k].node ? sw.v : sw.u]); check(`перестройка ${k + 1}: по закрытому отрезку не пройти`, ![sw.u, sw.v].filter(n => n !== EVENTS[k].node).includes((await st()).last)); }
-      if (k === 0 && !cdp) {
-        // Смена формы окна посреди игры: другое расположение, то же прохождение
-        const t = (await st()).trail;
-        await page.setViewportSize({ width: 420, height: 760 }); await sleep(200);
-        check('узкое окно: вертикальное расположение, линия сохранилась, всё видно', await page.evaluate(() => __ny2027.VIEW.mode) === 'tall' && (await st()).trail === t && await whole(page));
-        await page.setViewportSize(opts.viewport); await sleep(200);
+    async function pass(first) {
+      check('у входа выбора нет — точек нет', (await st()).dots.length === 0);
+      if (first) {
+        await tapAt(await scr(solution(0)[6])); check('касание далёкой дороги ничего не делает', (await st()).trail === START);
+        await tapAt(mix(await scr(START), await scr(solution(0)[1]), .8));
+        const s = await st();
+        check('касание дороги доводит линию до развилки', s.last === solution(0)[1]);
+        check('на развилке точки на всех вариантах', s.dots.sort().join() === adjacency(0)[s.last].filter(n => n !== START).sort().join());
+        check('точки одинаковы: размер, цвет, анимация', await page.evaluate(() => new Set([...document.querySelectorAll('.tap-dot')].map(d => { const c = getComputedStyle(d), g = getComputedStyle(d.previousSibling); return [d.getAttribute('r'), c.fill, c.opacity, c.animationName, c.animationDuration, c.animationDelay, g.fill, g.opacity, g.r].join(); })).size === 1));
+        await shot('fork');
+        await tapAt(await scr(START)); check('нажатие на свою линию возвращает назад', (await st()).trail === START);
+        await draw([solution(0)[1]], .6); const m = await st();
+        check('отпустили на полпути — линия стоит, точек нет', m.mid && m.trail === START && !m.dots.length);
+        check('ведение не сбрасывает линию', (await go(solution(0)[1])).last === solution(0)[1]);
       }
+      const joke = /По предварительным данным|осознания ошибки|Навигатор уверен|искать план В/;
+      for (let k = 0; k < 3; k++) {
+        const [from, to] = TRIGGERS[k], sol = solution(k), adj = adjacency(k), start = k ? sol.indexOf(DISTRICTS[k].from) : 0;
+        if (first) {
+          // Тупик до перестройки: по возможности через ложный закрывающийся отрезок
+          const fork = sol.slice(start, sol.indexOf(from)).findLast((n, i) => adj[n].some(m => !sol.includes(m)));
+          let leaf = adj[fork].find(m => !sol.includes(m)), prev = fork;
+          while (!isDeadEnd(k, leaf)) [prev, leaf] = [leaf, adj[leaf].find(m => m !== prev)];
+          await go(leaf); const s1 = await st(), said = await toast(); await sleep(1200); const s2 = await st();
+          check(`район ${k + 1}: тупик ${leaf} — шутка, линия на месте, перестройки и точек нет`, joke.test(said) && s1.last === leaf && s2.trail === s1.trail && s2.mode === 'play' && s2.stage === k && !s2.dots.length, JSON.stringify(s2));
+          await go(fork); check(`район ${k + 1}: возврат из тупика к развилке ${fork}`, (await st()).last === fork);
+        }
+        await go(from); await sleep(400); let s = await st();
+        check(`перестройка ${k + 1}: у закрывающегося участка (${from}) ещё ничего не началось`, s.last === from && s.stage === k && s.mode === 'play', JSON.stringify(s));
+        if (first) await shot(`${k + 1}a`);
+        const before = s.trail, far = sol[sol.indexOf(to) + 1];
+        // Попытка войти: нажатием или одним быстрым жестом через весь участок
+        if (how === 'tap' || (how === 'mix' && k % 2)) await tapAt(mix(await scr(from), await scr(to), .8));
+        else { const [a, b, c] = [await scr(from), await scr(to), await scr(far)]; await down(a); await move(b); await move(c); await up(); await sleep(60); }
+        s = await st();
+        check(`перестройка ${k + 1}: попытка войти её запускает, линия стоит перед участком`, s.mode === 'frozen' && s.stage === k + 1 && s.trail === before && !s.mid && await toast() === EVENTS[k].text, JSON.stringify(s));
+        const mine = SWAPS.map((_, i) => i).filter(i => SWAPS[i].k === k);
+        check(`перестройка ${k + 1}: дорожки поворачиваются на глазах`, await until(i => /rotate\((?!0\.00)/.test(document.querySelector(`[data-swap="${i}"][data-kind="now"]`).getAttribute('transform') || ''), mine[0]));
+        check(`перестройка ${k + 1}: новые дорожки подсвечены одинаково`, await until(ids => {
+          const g = document.querySelector('.flash'), by = i => [...g.children].filter(p => p.dataset.swap === String(i)).map(p => ['stroke', 'stroke-width', 'opacity'].map(x => p.getAttribute(x)).join()).join(';');
+          return +g.getAttribute('opacity') > .7 && by(ids[0]).includes('ffe9a8') && by(ids[0]) === by(ids[1]);
+        }, mine));
+        if (first) await shot(`${k + 1}b`);
+        await until(() => __ny2027.S.mode === 'play');
+        check(`перестройка ${k + 1}: линия цела, управление вернулось, путь к выходу один`, (await st()).trail === before && await pathOpen());
+        if (first) { await draw([to]); s = await st(); check(`перестройка ${k + 1}: на закрытый участок не войти, повторно не срабатывает`, s.stage === k + 1 && !s.trail.split('-').includes(to) && s.mode === 'play', JSON.stringify(s)); }
+      }
+      await go(EXIT);
+      check('линия дошла до 2027', (await st()).mode === 'finale');
+      check('финал: текст из плана', await until(() => !document.querySelector('#finale').hidden, null, 12000) && await page.evaluate(() =>
+        document.querySelector('#fin-title').textContent === 'Ну вот, теперь точно в 2027-м.' && document.querySelector('#fin-wish').textContent === 'С Новым годом!' &&
+        document.querySelector('#fin-body').textContent === 'Пусть новый год удивляет приятнее, чем этот лабиринт. А если маршрут снова изменится — рядом будут те, с кем и обходной путь хочется пройти.'));
+      await sleep(1000);
+      check('финал: карточка, текст и обе кнопки целиком на экране, шрифт не мельче 18 px', await page.evaluate(() => ['.card', '#fin-title', '#fin-body', '#fin-wish', '#again', '#share'].every(q => { const r = document.querySelector(q).getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }) && parseFloat(getComputedStyle(document.querySelector('#fin-body')).fontSize) >= 18));
+      if (first) await shot('finale');
+      check('карта за проход не сдвинулась и не изменила масштаб', await frame() === frame0);
+      await page.click('#again'); const s = await st();
+      check('«Пройти ещё раз» возвращает к началу', s.trail === START && s.stage === 0 && s.mode === 'play' && await page.evaluate(() => [...document.querySelectorAll('[data-kind="old"]')].every(g => g.getAttribute('opacity') === '1')));
     }
-    const hide = v => page.evaluate(v => { Object.defineProperty(document, 'hidden', { value: v, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, v);
-    await hide(true); check('сворачивание ставит на паузу', await page.evaluate(() => document.body.classList.contains('paused'))); await hide(false);
-    check('карта за всю игру не сдвинулась и не изменила масштаб', await frame() === frame0);
-    await go(solution(3).at(-1), 'tap');
-    check('линия дошла до 2027', (await st()).mode === 'finale');
-    check('финал: текст из плана', await until(() => !document.querySelector('#finale').hidden, null, 12000) && await page.evaluate(() =>
-      document.querySelector('#fin-title').textContent === 'Ну вот, теперь точно в 2027-м.' && document.querySelector('#fin-wish').textContent === 'С Новым годом!' &&
-      document.querySelector('#fin-body').textContent === 'Пусть новый год удивляет приятнее, чем этот лабиринт. А если маршрут снова изменится — рядом будут те, с кем и обходной путь хочется пройти.' && document.querySelector('#world').classList.contains('lit-city')));
-    await sleep(1000); await shot('finale');
-    await page.click('#again'); const s = await st();
-    check('«Пройти ещё раз» возвращает к началу', s.trail === START && s.stage === 0 && s.mode === 'play' && await page.evaluate(() => [...document.querySelectorAll('[data-kind="old"]')].every(g => g.getAttribute('opacity') === '1')));
-    check('подсказка после ~12 с: только кольцо на развилке', await until(() => __ny2027.S.hint, null, 16000) && await page.evaluate(() => {
-      const g = document.querySelector('.hint'), n = __ny2027.NODES[__ny2027.S.walker.hintNode()]; return !g.querySelector('path') && +g.querySelector('circle').getAttribute('cx') === n[0]; }));
+    await pass(true);
+    if (name === '320' || name === 'pc') { log2(check, 'повторное прохождение'); await pass(false); }
+    else {
+      check('подсказка после ~12 с: только кольцо на развилке', await until(() => __ny2027.S.hint, null, 16000) && await page.evaluate(() => {
+        const g = document.querySelector('.hint'), n = __ny2027.NODES[__ny2027.S.walker.hintNode()]; return !g.querySelector('path') && +g.querySelector('circle').getAttribute('cx') === n[0]; }));
+      const hide = v => page.evaluate(v => { Object.defineProperty(document, 'hidden', { value: v, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, v);
+      await hide(true); check('сворачивание ставит на паузу', await page.evaluate(() => document.body.classList.contains('paused'))); await hide(false);
+      await go(solution(0)[2]); const t = (await st()).trail;
+      await page.setViewportSize({ width: 740, height: 360 }); await sleep(250);
+      check('поворот телефона: другое расположение, линия сохранилась, всё видно', await page.evaluate(() => __ny2027.VIEW.mode) === 'wide' && (await st()).trail === t && await whole(page));
+    }
     check('без ошибок JavaScript', !errors.length, errors.join('; '));
   } catch (e) { check('прогон завершился', false, e.message.split('\n')[0]); }
   await browser.close();
   return done();
 }
+const log2 = (check, t) => check(`— ${t} —`, true);
 
 async function sizes() {
   const { check, done } = report('Поле целиком в окнах разных размеров');
@@ -160,11 +183,14 @@ async function sizes() {
   return done();
 }
 
+const phone = (width, height) => ({ viewport: { width, height }, screen: { width, height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 let results;
 try {
   results = await Promise.all([
-    play('Компьютер 1280×800, мышь', { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }, 'mouse'),
-    play('Телефон (iPhone 13), касание', { ...devices['iPhone 13'], deviceScaleFactor: 2 }, 'touch'),
+    play('Телефон 320×568, только нажатия', '320', phone(320, 568), 'tap'),
+    play('Телефон 360×640, только ведение неровной рукой', '360', phone(360, 640), 'draw'),
+    play('Телефон 390×664, ведение и нажатия', '390', phone(390, 664), 'mix'),
+    play('Компьютер 1280×800, мышь', 'pc', { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }, 'mix'),
     sizes(),
   ]);
 } finally { server.kill(); }
