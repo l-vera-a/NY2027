@@ -20,7 +20,7 @@ async function run(label, opts, o = {}) {
   const ctx = await browser.newContext(opts), page = await ctx.newPage(), errors = [], T = { t: Date.now() };
   try {
     page.on('pageerror', e => errors.push(e.message));
-    if (o.route) await page.route('**/deer_start.mp4', o.route);
+    if (o.route) await page.route('**/deer_start.mp4*', o.route);
     await page.addInitScript(({ share, deny }) => {
       window.__ctx = []; const Real = AudioContext; window.AudioContext = class extends Real { constructor(...a) { super(...a); __ctx.push(this); } };
       window.__fx = 0; const st = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { if (!this.loop) __fx++; return st.apply(this, a); };
