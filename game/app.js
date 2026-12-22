@@ -302,7 +302,7 @@ $('#go').addEventListener('click', () => {
   $('#game').hidden = false;
   S.mode = 'play'; S.idle = 0;
   layout();
-  toast('Веди линию — или нажимай на светлые точки впереди', 3500);
+  toast('Веди линию — или нажимай на дорогу', 3500);
 });
 $('#again').addEventListener('click', restart);
 $('#share').addEventListener('click', async () => {
