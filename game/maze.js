@@ -266,6 +266,24 @@ export class Walker {
     return true;
   }
 
+  // Куда гаснет линия из тупика: к началу обхода последней пройденной перестройки,
+  // до первой — ко входу. Всегда место на самой линии, поэтому вперёд она не прыгает.
+  checkpoint() {
+    for (let k = this.stage - 1; k >= 0; k--) {
+      const walked = solution(k), now = solution(k + 1), end = walked.indexOf(TRIGGERS[k][0]);
+      const fork = walked.slice(0, end + 1).findLast((n, i) => now[i] === n);
+      if (this.trail.includes(fork)) return fork;
+    }
+    return START;
+  }
+
+  // Сброс после тупика; перестройки остаются. Возвращает погасшую часть линии.
+  rewind() {
+    const i = this.trail.indexOf(this.checkpoint()), gone = this.trail.slice(i);
+    this.trail = this.trail.slice(0, i + 1); this.cur = null;
+    return gone;
+  }
+
   // Палец отпустили у самого узла: линия встаёт точно в него.
   settle(radius, onEvent) {
     if (!this.cur) return;

@@ -26,7 +26,7 @@ const spy = () => {
     const d = this.buffer.duration, k = Object.keys(names).find(x => Math.abs(x - d) < .15);
     const e = { name: names[k] || (d > 50 ? 'music' : '?' + d), at: performance.now(), loop: this.loop, src: this };
     // что на экране — сразу после текущего шага игры
-    queueMicrotask(() => Object.assign(e, { flash: !!document.querySelector('.flash')?.children.length, card: !!document.querySelector('#event.show'), fin: !document.querySelector('#finale').hidden, note: !!document.querySelector('#note.show') }));
+    queueMicrotask(() => Object.assign(e, { flash: !!document.querySelector('.flash')?.children.length, card: !!document.querySelector('#event.show'), fin: !document.querySelector('#finale').hidden, note: !!document.querySelector('#dead.show') }));
     this.addEventListener('ended', () => { e.ended = performance.now(); });
     __log.push(e); return start.apply(this, a);
   };
@@ -50,9 +50,10 @@ async function open(opts = {}) {
       await tap([a[0] + (b[0] - a[0]) * .9, a[1] + (b[1] - a[1]) * .9]);
     }
   };
+  const press = async q => { await until(q => !document.querySelector(q).disabled, q); await page.tap(q); await sleep(60); };
   const music = () => until(() => __log.some(e => e.name === 'music') && __ctx[0].state === 'running');
   const hide = v => page.evaluate(v => { Object.defineProperty(document, 'hidden', { value: v, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, v);
-  return { ctx, page, errors, media, log, state, count, scr, st, until, tap, go, music, hide };
+  return { ctx, page, errors, media, log, state, count, scr, st, until, tap, press, go, music, hide };
 }
 const leafOf = k => {                             // тупик района k, до участка перестройки
   const sol = solution(k), adj = adjacency(k), fork = sol.slice(0, sol.indexOf(TRIGGERS[k][0])).findLast(n => adj[n].some(m => !sol.includes(m)));
@@ -81,8 +82,8 @@ async function playthrough() {
       await g.tap(a); await sleep(1500);
       check('пока игрок стоит в тупике и дрожит пальцем, звук не повторяется', await added('fail') === 1);
     }
-    await g.go(fork);
-    if (round === 1) { await g.go(leaf); check('вернулся в тупик заново — звук снова один раз', await added('fail') === 2); await g.go(fork); }
+    await g.press('#retry');
+    if (round === 1) { await g.go(leaf); check('снова пришёл в тупик — звук снова один раз', await added('fail') === 2); await g.press('#retry'); }
     for (let k = 0; k < 3; k++) {
       const [from, to] = TRIGGERS[k];
       await g.go(from); await sleep(500);
@@ -90,18 +91,20 @@ async function playthrough() {
       const a = await g.scr(from), b = await g.scr(to);
       await g.page.touchscreen.tap(a[0] + (b[0] - a[0]) * .8, a[1] + (b[1] - a[1]) * .8); await sleep(150);
       await g.page.touchscreen.tap(...b);        // нетерпеливый второй тап
+      await sleep(1500); check(`проход ${round}, перестройка ${k + 1}: пока карточка открыта, калитка молчит`, await added('gate') === Math.min(k, 1));
+      await g.press('#onward');
       await g.until(() => __ny2027.S.mode === 'play');
       const L = await g.log(), w = L.filter(e => e.name === 'whistle').at(-1), d = L.filter(e => e.name === 'gate').at(-1);
       check(`проход ${round}, перестройка ${k + 1}: свисток ровно один, вместе с карточкой`, await added('whistle') === k + 1 && w.card);
-      if (k === 0) check(`проход ${round}: калитка один раз, когда дороги уже движутся (через ${((d.at - w.at) / 1000).toFixed(1)} с)`, await added('gate') === 1 && d.flash && !d.card && d.at - w.at > 3500);
+      if (k === 0) check(`проход ${round}: калитка один раз, когда дороги уже движутся (через ${((d.at - w.at) / 1000).toFixed(1)} с)`, await added('gate') === 1 && d.flash && !d.card && d.at - w.at > 1500);
       else check(`проход ${round}, перестройка ${k + 1}: калитки в ней нет, звука калитки тоже`, await added('gate') === 1);
     }
     await g.go(EXIT); await sleep(1000);
     check(`проход ${round}: колокольчики не раньше поздравления`, await added('bells') === 0);
     await g.until(() => !document.querySelector('#finale').hidden); await sleep(300);
     check(`проход ${round}: колокольчики один раз вместе с карточкой финала`, await added('bells') === 1 && (await g.log()).at(-1).fin);
-    await g.page.evaluate(() => { document.querySelector('#film video').playbackRate = 6; });
-    await g.until(() => !document.querySelector('#finale .actions').hidden, null, 30000);
+    await g.page.evaluate(() => { document.querySelector('#film video').playbackRate = 6; }); await g.press('#more');
+    await g.until(() => !document.querySelector('#fin-end').hidden, null, 30000);
     await g.page.tap('#again'); await sleep(450);
     check(`проход ${round}: «Пройти ещё раз» — колокольчики стихли, музыка не прервалась и не удвоилась`, !!(await g.log()).filter(e => e.name === 'bells').at(-1).ended && await g.count('music') === 1 && await g.state() === 'running');
   }

@@ -53,7 +53,7 @@ const S = {
   mode: 'splash',            // splash | play | frozen | finale
   walker: new Walker(0),
   dragging: false, pid: null, last: null, walking: false,
-  best: 0, idle: 0, hint: false, joke: 0, deadAt: null,
+  best: 0, idle: 0, hint: false, joke: 0, asking: null,
 };
 const HINT_AFTER = 12000;
 
@@ -67,8 +67,9 @@ function layout() {
   const h = box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
   if (w <= 0 || h <= 0) return;
   const fit = fitLayout(w, h), same = world.firstChild && fit.mode === VIEW.mode && Math.abs(fit.h - VIEW.h) < 12;
-  if (!same && S.mode !== 'frozen') {              // во время перестройки карту не перекладываем
-    endDrag(); hideHint(); hideNote(); setLayout(fit.mode, fit.h); buildWorld(world); applyStage(S.walker.stage);
+  if (!same && (S.mode !== 'frozen' || S.asking)) {   // пока дороги поворачиваются, карту не перекладываем
+    endDrag(); hideHint(); setLayout(fit.mode, fit.h); buildWorld(world);
+    applyStage(S.walker.stage - (S.asking === 'event'));   // карточка ещё открыта — дороги прежние
   }
   scale = Math.min(w / VIEW.w, h / VIEW.h);
   stageBox.style.width = VIEW.w * scale + 'px'; stageBox.style.height = VIEW.h * scale + 'px';
@@ -78,6 +79,7 @@ function layout() {
   R.head.setAttribute('r', 9 * k); R.headGlow.setAttribute('r', 17 * k); R.headRing.setAttribute('r', 20 * k);
   R.dot = k;
   render();
+  if (S.asking === 'dead') placeNote();
 }
 addEventListener('resize', layout);
 
@@ -96,7 +98,6 @@ function render() {
   const d = poly(pts.length > 1 ? pts : [pts[0], pts[0]]);
   R.line.forEach(p => p.setAttribute('d', d));
   drawHead();
-  if (S.deadAt && dist(S.walker.head(), NODES[S.deadAt]) > 45) S.deadAt = null;   // ушли из тупика
   const ready = S.mode === 'play' && !S.dragging && !S.walking;
   R.headRing.style.display = ready ? '' : 'none';
   // Светлые точки — только при настоящем выборе: по одной на каждую улицу
@@ -127,14 +128,30 @@ function toast(text, ms = 4200) {                // только стартов�
   after(ms, () => { if (toastId === id) t.classList.remove('show'); });
 }
 
-// Плашка тупика: рядом с концом линии, целиком в поле, не на пути назад.
-// Касания проходят сквозь неё, управление она не держит.
-let noteId = 0;
-const NOTE_MS = 3500;
-function hideNote() { noteId++; $('#note').classList.remove('show'); }
-function showNote(text) {
-  const box = $('#note'), id = ++noteId, W = stageBox.clientWidth, H = stageBox.clientHeight, w = S.walker, gap = 6;
-  setText(box, text);
+// Окно с одной кнопкой: игра ждёт её нажатия. Первые полсекунды кнопка не
+// срабатывает — палец мог уже опускаться на дорогу, когда окно открылось.
+const ARM_MS = 500;
+function arm(btn) {
+  btn.disabled = true;
+  after(ARM_MS, () => { btn.disabled = false; btn.focus({ preventScroll: true }); });
+}
+function ask(id, btn) {
+  S.mode = 'frozen'; S.asking = id; endDrag(); hideHint();
+  $('#toast').classList.remove('show');
+  $('#' + id).classList.add('show'); arm(btn);
+}
+function answered(id) {
+  if (S.asking !== id) return false;
+  closeAsk(); return true;
+}
+function closeAsk() {
+  S.asking = null;
+  document.querySelectorAll('.ask').forEach(b => b.classList.remove('show'));
+}
+
+// Плашка тупика — рядом с концом линии, целиком в поле, по возможности не на пути назад.
+function placeNote() {
+  const box = $('#note'), W = stageBox.clientWidth, H = stageBox.clientHeight, w = S.walker, gap = 6;
   const bw = box.offsetWidth, bh = box.offsetHeight, px = n => NODES[n].map(v => v * scale), adj = adjacency(w.stage);
   // Путь назад — до ближайшей развилки включительно и на шаг дальше; остальная линия менее важна.
   const back = w.trail.slice().reverse(), f = back.findIndex((n, i) => i && adj[n].length > 2), must = f < 0 ? back.length : f + 1;
@@ -152,9 +169,20 @@ function showNote(text) {
     if (!best || cost < best.cost) best = { cost, x, y };
   }
   box.style.left = best.x + 'px'; box.style.top = best.y + 'px';
-  box.classList.add('show');
-  after(NOTE_MS, () => { if (noteId === id) hideNote(); });
 }
+function deadEnd() {
+  setText($('#note-text'), DEAD_END_JOKES[S.joke++ % DEAD_END_JOKES.length]);
+  placeNote(); ask('dead', $('#retry'));
+  sound.fx('deadend');
+}
+// «Попробую ещё раз»: линия гаснет до точки сброса, перестройки остаются.
+$('#retry').addEventListener('click', () => {
+  if (!answered('dead')) return;
+  const gone = S.walker.rewind().map(n => NODES[n]);
+  const ghost = el('path', { d: poly(gone), fill: 'none', stroke: '#ffd98a', 'stroke-width': 12, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', class: 'ghost' }, R.line[0].parentNode);
+  tween(700, p => ghost.setAttribute('opacity', (.8 * (1 - p)).toFixed(2)), () => ghost.remove());
+  S.mode = 'play'; S.idle = 0; render();
+});
 
 function noteProgress() {
   const sol = solution(S.walker.stage), tr = S.walker.trail;
@@ -184,11 +212,7 @@ function onWalkEvent(e) {
   if (e.type === 'attempt') { rebuild(); return false; }   // шаг на участок, который сейчас закроется
   const n = e.node, w = S.walker;
   if (n === EXIT) { finale(); return false; }
-  if (isDeadEnd(w.stage, n)) {                   // обычный тупик: шутка, линия остаётся, можно вернуться
-    showNote(DEAD_END_JOKES[S.joke++ % DEAD_END_JOKES.length]);
-    if (S.deadAt !== n) sound.fx('deadend');     // дрожание пальца у тупика звук не повторяет
-    S.deadAt = n;
-  }
+  if (isDeadEnd(w.stage, n)) { deadEnd(); return false; }
   noteProgress();
   return true;
 }
@@ -198,19 +222,19 @@ function onWalkEvent(e) {
 // улицы. Один меняет верный путь, другой — ложный; выглядят они одинаково.
 // Начинается только при попытке войти на закрывающийся участок (Walker.go);
 // линия стоит перед ним, и под ней ничего не меняется.
-// Порядок: карточка с шуткой в центре → она уходит → дороги меняются на
+// Порядок: карточка с шуткой в центре → «Идём дальше» → дороги меняются на
 // притемнённом поле, где ярко видны только сменные отрезки.
-const CARD_MS = 2600;
 function rebuild() {
-  const w = S.walker, k = w.stage, ev = EVENTS[k], card = $('#event');
-  S.mode = 'frozen'; endDrag(); hideHint(); hideNote();
-  $('#toast').classList.remove('show');
-  w.stage = k + 1;                               // правила меняются сразу, картинка — по шагам
+  const w = S.walker;
+  setText($('#event-text'), EVENTS[w.stage].text);
+  w.stage++;                                     // правила меняются сразу, картинка — после кнопки
+  ask('event', $('#onward'));
   sound.fx('stumble');
-  setText($('#event-text'), ev.text);
-  card.classList.add('show');
-  after(CARD_MS, () => { card.classList.remove('show'); after(400, () => turnRoads(k, ev)); });
 }
+$('#onward').addEventListener('click', () => {
+  const k = S.walker.stage - 1;
+  if (answered('event')) after(400, () => turnRoads(k, EVENTS[k]));
+});
 function turnRoads(k, ev) {
   const mine = SWAPS.map((_, i) => i).filter(i => SWAPS[i].k === k);
   const glow = (edge, i, color) => [[52, .45], [18, 1]].map(([sw, op]) =>
@@ -241,9 +265,8 @@ function turnRoads(k, ev) {
 }
 
 // ---------------- Финал ----------------
-const GREETING_MS = 4000;
 function finale() {
-  S.mode = 'finale'; endDrag(); hideHint(); hideNote();
+  S.mode = 'finale'; endDrag(); hideHint();
   const L = R.core.getTotalLength();
   R.runner.setAttribute('opacity', .95);
   tween(3600, p => {                              // свет пробегает весь путь, он проходит через весь городок
@@ -252,37 +275,37 @@ function finale() {
   }, () => {
     R.runner.setAttribute('opacity', 0);
     world.classList.add('lit-city');
-    after(1300, () => {                           // 1. поздравление без кнопок
+    after(1300, () => {                           // 1. поздравление ждёт «А ещё...»
       $('#fin-title').textContent = FINALE.title;
       $('#fin-body').textContent = FINALE.body;
       $('#fin-wish').textContent = FINALE.wish;
-      $('#finale .actions').hidden = true;
-      $('#finale').hidden = false;
+      $('#fin-more').hidden = false; $('#fin-end').hidden = true;
+      $('#finale').hidden = false; arm($('#more'));
       sound.fx('bells');
-      after(GREETING_MS - 400, () => sound.stopFx());   // колокольчики стихают, а не обрываются
-      after(GREETING_MS, () => {                  // 2. мультфильм: музыка ждёт
-        $('#finale').hidden = true;
-        sound.hold(true);
-        film.play(() => {                         // 3. финальный экран
-          $('#finale .actions').hidden = false;
-          $('#finale').hidden = false;
-          sound.hold(false);
-          $('#again').focus({ preventScroll: true });
-        });
-      });
     });
   });
 }
+// Мультфильм запускается прямо из нажатия: так телефон разрешает ему звук.
+$('#more').addEventListener('click', () => {
+  $('#finale').hidden = true;
+  sound.hold(true);                              // 2. музыка ждёт
+  film.play(() => {                              // 3. финальный экран
+    $('#fin-more').hidden = true; $('#fin-end').hidden = false;
+    $('#finale').hidden = false;
+    sound.hold(false);
+    $('#again').focus({ preventScroll: true });
+  });
+});
 
 function restart() {
   clearClock(); film.stop(); sound.stopFx(); sound.hold(false);
   $('#finale').hidden = true;
-  $('#toast').classList.remove('show'); $('#event').classList.remove('show'); hideNote();
+  $('#toast').classList.remove('show'); closeAsk();
   R.veil.setAttribute('opacity', 0);
   world.classList.remove('lit-city');
   R.flash.replaceChildren();
   S.walker = new Walker(0);
-  Object.assign(S, { mode: 'play', best: 0, idle: 0, joke: 0, walking: false, deadAt: null });
+  Object.assign(S, { mode: 'play', best: 0, idle: 0, joke: 0, walking: false });
   hideHint(); applyStage(0); layout();
 }
 

@@ -35,23 +35,25 @@ async function run(label, opts, o = {}) {
     const tap = q => opts.hasTouch ? page.tap(q) : page.click(q);
     const until = (fn, arg, timeout = 15000) => page.waitForFunction(fn, arg, { timeout, polling: 50 }).then(() => true, () => false);
     const st = () => page.evaluate(() => { const v = document.querySelector('#film video'), vis = q => { const e = document.querySelector(q), r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      return { music: __ctx[0]?.state ?? 'none', time: __ctx[0]?.currentTime ?? 0, fx: __fx, film: vis('#film'), card: vis('.card'), buttons: vis('#again') || vis('#share'), start: vis('#film-play'), playing: !v.paused, muted: v.muted, at: v.currentTime, full: !!document.fullscreenElement }; });
+      return { music: __ctx[0]?.state ?? 'none', time: __ctx[0]?.currentTime ?? 0, fx: __fx, film: vis('#film'), card: vis('.card'), buttons: vis('#again') || vis('#share'), more: vis('#more'), start: vis('#film-play'), playing: !v.paused, muted: v.muted, at: v.currentTime, full: !!document.fullscreenElement }; });
     const hide = v => page.evaluate(v => { Object.defineProperty(document, 'hidden', { value: v, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, v);
     const toExit = async () => {
       await page.evaluate(async () => { const m = await import(new URL('game/maze.js', document.baseURI)), w = __ny2027.S.walker; w.stage = 3; w.trail = m.solution(3).slice(0, -1); w.cur = null; });
       const p = await page.evaluate(() => __ny2027.toScreen('c43')); opts.hasTouch ? await page.touchscreen.tap(...p) : await page.mouse.click(...p);
     };
+    const press = async q => { await until(q => !document.querySelector(q).disabled, q); await tap(q); };
     if (o.off) await tap('#splash .sound-toggle');
     await tap('#go'); if (!o.off) await until(() => __ctx[0]?.state === 'running'); await sleep(500);
     const music = o.off ? s => s.music === 'none' : s => s.music === 'running', silent = o.off ? music : s => s.music === 'suspended';
     await toExit();
-    check('поздравление открылось без кнопок', await until(() => !document.querySelector('#finale').hidden) && !(await st()).buttons); T.card = Date.now();
+    check('поздравление открылось без финальных кнопок', await until(() => !document.querySelector('#finale').hidden) && !(await st()).buttons); T.card = Date.now();
     if (o.shot) { await sleep(1000); await page.screenshot({ path: join(root, `tests/last-fin-${o.shot}-1.png`) }); }
     const early = await st(); check('во время поздравления мультфильма ещё нет, звук по настройке', early.card && !early.film && music(early));
-    await until(() => !document.querySelector('#film').hidden || !document.querySelector('#finale .actions').hidden); const shown = (Date.now() - T.card) / 1000;
-    check(`поздравление показано ${shown.toFixed(1)} с`, shown > 3 && shown < 4.5);
+    await sleep(o.wait ?? 1500); const still = await st();
+    check(`поздравление ждёт нажатия${o.wait ? ` и через ${o.wait / 1000} с` : ''}, на нём только «А ещё...»`, still.card && still.more && !still.film && !still.buttons && music(still), still);
+    await press('#more');
     if (o.broken) {
-      check('видео не загрузилось — финальный экран с кнопками', await until(() => !document.querySelector('#finale .actions').hidden, null, o.broken) && !(await st()).film);
+      check('видео не загрузилось — финальный экран с кнопками', await until(() => !document.querySelector('#fin-end').hidden, null, o.broken) && !(await st()).film);
       await sleep(200); check('музыка — по настройке звука', music(await st()), await st());
     } else {
       if (o.deny && !o.off) {
@@ -76,7 +78,7 @@ async function run(label, opts, o = {}) {
         await page.evaluate(() => document.querySelector('#film video').pause()); check('телефон прервал видео — появилась кнопка', await until(() => !document.querySelector('#film-play').hidden));
         const a = (await st()).at; await tap('#film-play'); await sleep(300); const b = await st(); check('после касания продолжилось с того же места', b.playing && b.at >= a && b.at < a + 1, [a, b.at]);
       }
-      check('после конца — экран с обеими кнопками, видео убрано', await until(() => !document.querySelector('#finale .actions').hidden, null, 30000) && !(await st()).film);
+      check('после конца — экран с обеими кнопками, видео убрано', await until(() => !document.querySelector('#fin-end').hidden, null, 30000) && !(await st()).film);
       if (!o.hide && !o.interrupt) check(`кнопки появились, когда мультфильм досмотрен (${((Date.now() - T.start) / 1000).toFixed(1)} с)`, Date.now() - T.start > 14500);
       await sleep(300); s = await st();
       check(o.off ? 'звук выключен — музыка не включилась' : 'музыка вернулась с того же места', music(s) && (o.off || (s.time > kept && s.time < kept + 1.5)) && s.fx === fx && !s.full, { s, kept });
@@ -90,16 +92,16 @@ async function run(label, opts, o = {}) {
     await tap('#again'); await sleep(200);
     check('«Пройти ещё раз»: линия, этап, карта и экраны сброшены', await page.evaluate(() => { const S = __ny2027.S; return S.mode === 'play' && S.walker.stage === 0 && S.walker.trail.length === 1 && !S.walker.cur && document.querySelector('#finale').hidden && document.querySelector('#film').hidden && [...document.querySelectorAll('[data-kind="old"]')].every(g => g.getAttribute('opacity') === '1'); }) && music(await st()));
     if (o.again) {
-      await toExit(); await until(() => !document.querySelector('#film').hidden);
+      await toExit(); await until(() => !document.querySelector('#finale').hidden); await press('#more');
       check('второй раз: снова без кнопок, мультфильм с начала', await until(() => { const v = document.querySelector('#film video'); return !v.paused && v.currentTime > .1 && v.currentTime < 2; }) && !(await st()).buttons);
-      await page.evaluate(() => { document.querySelector('#film video').playbackRate = 6; }); check('второй раз: дошёл до кнопок', await until(() => !document.querySelector('#finale .actions').hidden));
+      await page.evaluate(() => { document.querySelector('#film video').playbackRate = 6; }); check('второй раз: дошёл до кнопок', await until(() => !document.querySelector('#fin-end').hidden));
     }
     check('без ошибок JavaScript', !errors.length, errors);
   } catch (e) { check('прогон завершился', false, e.message.split('\n')[0]); }
   await ctx.close(); console.log([label, ...out].join('\n'));
 }
 await Promise.all([
-  run('Телефон 390×664, звук включён', phone(390, 664), { shot: '390', share: true, again: true }),
+  run('Телефон 390×664, звук включён', phone(390, 664), { shot: '390', share: true, again: true, wait: 8000 }),
   run('Телефон 390×664, звук выключен', phone(390, 664), { off: true, deny: true, share: 'cancel' }),
   run('Компьютер 1280×800, звук включён', pc(1280, 800), { pc: true, shot: 'pc' }),
   run('Компьютер 1920×1080, звук выключен', pc(1920, 1080), { pc: true, off: true, again: true }),

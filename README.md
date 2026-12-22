@@ -28,10 +28,10 @@ node tools/stamp.mjs
 ## Проверки
 
 ```bash
-node tests/verify.mjs   # карта и правила: 116 проверок
-node tests/audio.mjs    # звук: 45 проверок, около минуты (нужен Playwright)
+node tests/verify.mjs   # карта и правила: 120 проверок
+node tests/audio.mjs    # звук: 51 проверка, около минуты (нужен Playwright)
 node tests/finale.mjs   # финал с мультфильмом: 132 проверки, около минуты (нужен Playwright)
-node tests/e2e.mjs      # три телефона (320, 360, 390 px) и компьютер, 295 проверок, около двух минут (нужен Playwright;
+node tests/e2e.mjs      # три телефона (320, 360, 390 px) и компьютер, 383 проверки, около трёх минут (нужен Playwright;
                         # свой Chromium можно указать в CHROMIUM_PATH)
 ```
 
