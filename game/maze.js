@@ -1,96 +1,98 @@
-// Логика лабиринта «Ну что, в 2027?» — версия 2: три района.
-// Модуль не зависит от DOM: его используют и игра, и автопроверки.
+// Карта и правила. Без DOM: этот же модуль проверяет tests/verify.mjs.
 //
-// Карта выше экрана: игрок поднимается от ворот 2026 (внизу) к воротам 2027
-// (вверху) через три района. В каждом районе две постоянные развилки и третья,
-// которая возникает при перестройке: старый проход закрывается, а вместо него
-// открываются ДВА новых — верный и ложный. Поэтому показ изменений не выдаёт ответ.
-// Чертёж всех четырёх состояний: «Схема лабиринта v2 — Ну что, в 2027.html».
-
-export const VIEW = { w: 1208, h: 3400 };
-
-// Узлы заданы на сетке (столбец 0…6, ряд снизу вверх 0…20) с лёгким сдвигом
-// [dx, dy], чтобы улицы не выглядели расчерченными по линейке.
-const at = (col, row, dx = 0, dy = 0) => [100 + col * 168 + dx, 3180 - row * 150 + dy];
-
-export const NODES = {
-  // Район 1 — дворы
-  S: at(3, 0), A: at(3, 1, 0, 6),
-  r1: at(2, 1, 6, -16), r2: at(1, 2, 14, 6), B: at(2, 3, -6, 10),
-  a1: at(4, 2, -12, 4), a2: at(5, 1, -6, -12), a3: at(6, 1, -8, 14), aX: at(6, 2, 0, -4),
-  r3: at(3, 4, -14, 12), r4: at(4, 3, 4, -10), E1: at(5, 4, -10, 6),
-  b1: at(1, 4, 8, 6), b2: at(0, 4, 0, -14), b3: at(0, 5, 6, 0), bX: at(1, 6, -8, -4),
-  o1: at(5, 5, 14, 4), o2: at(4, 6, 10, 18),
-  n1: at(4, 5, -4, 12), n2: at(3, 5, 12, -8),
-  w1: at(6, 5, -4, 8), w2: at(6, 6, 6, 6), wX: at(5, 7, 0, -8),
-  J1: at(3, 6, -4, 0),
-  // Район 2 — у реки
-  C: at(3, 7, 6, -10),
-  c1: at(4, 8, -6, 10), c2: at(5, 8, 0, -8), c3: at(6, 9, -6, 4), cX: at(6, 10, 0, 34),
-  r5: at(2, 8, 8, 6), r6: at(1, 8, 10, -12), D: at(1, 9, 0, -6),
-  d1: at(0, 10, 4, 10), d2: at(0, 11, 0, -10), dX: at(1, 12, -4, 0),
-  r7: at(2, 10, -6, 8), r8: at(3, 9, 0, -10), E2: at(4, 10, -4, 8),
-  p1: at(5, 11, 8, 0), p2: at(5, 12, -10, 6),
-  q1: at(3, 11, 4, 6), q2: at(3, 12, -10, 0),
-  v1: at(4, 11, 6, -14), v2: at(5, 12, 0, 8), v3: at(6, 12, -4, -10), vX: at(6, 13, 4, -4),
-  J2: at(4, 13, 0, 4),
-  // Район 3 — холм с воротами
-  F: at(4, 14, -8, -6),
-  f1: at(5, 15, 0, 12), f2: at(6, 15, -6, -8), f3: at(6, 16, 0, 0), fX: at(5, 17, 6, 0),
-  r9: at(3, 15, 6, 6), r10: at(2, 14, 0, -4), G: at(1, 15, 8, 4),
-  g1: at(0, 15, 0, -10), g2: at(0, 16, 6, 0), g3: at(1, 17, 0, 8), gX: at(0, 18, 4, -6),
-  r11: at(2, 16, -4, 10), r12: at(3, 16, 8, -10), E3: at(3, 17, 0, -4),
-  h1: at(3, 18, -6, 0), h2: at(2, 19, 10, 6),
-  m1: at(4, 18, 0, 6), m2: at(4, 19, 10, 0),
-  z1: at(2, 18, 0, 8), z2: at(2, 19, -8, 0), zX: at(1, 20, 0, 0),
-  X: at(3, 20, 0, 0),
-};
-
-export const START = 'S';
-export const EXIT = 'X';
-
-// Цепочка узлов → список рёбер
-const chain = str => { const n = str.split(' '); return n.slice(1).map((b, i) => [n[i], b]); };
-
-// Верная дорога между перестройками (постоянная)
-export const FIXED = [
-  ...chain('S A r1 r2 B r3 r4 E1'),
-  ...chain('J1 C r5 r6 D r7 r8 E2'),
-  ...chain('J2 F r9 r10 G r11 r12 E3'),
-];
-
-// Постоянные ложные ветви: развилка → 2–3 поворота → двор без выхода
-export const FALSE_BRANCHES = ['A a1 a2 a3 aX', 'B b1 b2 b3 bX', 'C c1 c2 c3 cX', 'D d1 d2 dX', 'F f1 f2 f3 fX', 'G g1 g2 g3 gX'].map(chain);
-export const DEAD = FALSE_BRANCHES.flat();
-
-// Сменные проходы: по три на перестройку — старый, новый верный, новый ложный.
-export const CHOICES = [
-  chain('E1 o1 o2 J1'), chain('E1 n1 n2 J1'), chain('E1 w1 w2 wX'),
-  chain('E2 p1 p2 J2'), chain('E2 q1 q2 J2'), chain('E2 v1 v2 v3 vX'),
-  chain('E3 h1 h2 X'),  chain('E3 m1 m2 X'),  chain('E3 z1 z2 zX'),
-];
-export const eventOf = i => Math.floor(i / 3);     // какой перестройке принадлежит проход
-export const isOldPassage = i => i % 3 === 0;
-
-export const DEAD_ENDS = ['aX', 'bX', 'wX', 'cX', 'dX', 'vX', 'fX', 'gX', 'zX'];
-
-// Районы: границы по вертикали и развилки (последняя — после перестройки).
+// Граф один, расположений два: 'tall' (телефон, снизу вверх) и 'wide'
+// (компьютер, слева направо). Имя узла — район, место поперёк хода (0–7)
+// и ряд вдоль хода (0–3): b52 — район «b», место 5, ряд 2.
 export const DISTRICTS = [
-  { name: 'Дворы', from: 'S', to: 'J1', forks: ['A', 'B', 'E1'] },
-  { name: 'У реки', from: 'J1', to: 'J2', forks: ['C', 'D', 'E2'] },
-  { name: 'Холм', from: 'J2', to: 'X', forks: ['F', 'G', 'E3'] },
+  {
+    name: 'Дворы', from: 'a30', to: 'a53',
+    roads: [
+      'a00 a10 a20',
+      'a30 a20 a21',
+      'a50 a40 a41',
+      'a70 a60 a61',
+      'a01 a11 a21 a31',
+      'a71 a61 a62 a52',
+      'a02 a12 a22',
+      'a03 a13 a23',
+      'a43 a33 a23 a22 a32 a31 a41 a42 a52 a53 a63 a73',
+    ],
+    event: { node: 'a31', kind: 'gate', text: '«План был хороший. 2026-й его не согласовал».' },
+    // При перестройке отрезок u–v поворачивается вокруг u и соединяет u с w.
+    swaps: [{ u: 'a53', v: 'a52', w: 'a43' }, { u: 'a42', v: 'a41', w: 'a43' }],
+  },
+  {
+    name: 'У реки', from: 'b50', to: 'b23',
+    roads: [
+      'b10 b20 b30',
+      'b70 b60 b50 b40 b30 b31',
+      'b21 b11 b12 b13',
+      'b41 b31 b21 b22 b32',
+      'b61 b51 b41 b42 b52',
+      'b02 b03 b13 b23',
+      'b72 b62 b52 b53',
+      'b33 b43 b53 b63 b73',
+    ],
+    event: { node: 'b31', kind: 'turn', text: '«Маршрут изменён. Уведомление придёт задним числом».' },
+    // При перестройке отрезок u–v поворачивается вокруг u и соединяет u с w.
+    swaps: [{ u: 'b23', v: 'b13', w: 'b33' }, { u: 'b22', v: 'b21', w: 'b23' }],
+  },
+  {
+    name: 'Холм', from: 'c20', to: 'c43',
+    roads: [
+      'c10 c11',
+      'c40 c30 c20 c21',
+      'c60 c50 c51',
+      'c70 c71 c61',
+      'c01 c11 c21 c31 c41',
+      'c12 c02 c03',
+      'c22 c12 c13',
+      'c43 c33 c23 c22 c32 c42 c41 c51 c61 c62 c63',
+      'c53 c63 c73',
+      'c73 c72',
+    ],
+    event: { node: 'c41', kind: 'fence', text: '«Выход перенесли. А что, в 2026-м вас предупреждали?»' },
+    // При перестройке отрезок u–v поворачивается вокруг u и соединяет u с w.
+    swaps: [{ u: 'c32', v: 'c22', w: 'c33' }, { u: 'c43', v: 'c33', w: 'c53' }],
+  },
 ];
+export const EVENTS = DISTRICTS.map(d => d.event);
+export const START = DISTRICTS[0].from;
+export const EXIT = DISTRICTS[2].to;
 
-// Открытые сменные проходы в каждом из четырёх состояний.
-export const STAGES = [[0, 3, 6], [1, 2, 3, 6], [1, 2, 4, 5, 6], [1, 2, 4, 5, 7, 8]];
+const chain = str => str.split(' ').slice(1).map((n, i) => [str.split(' ')[i], n]);
+const LINKS = [[DISTRICTS[0].to, DISTRICTS[1].from], [DISTRICTS[1].to, DISTRICTS[2].from]];
+export const BASE = [...DISTRICTS.flatMap(d => d.roads.flatMap(chain)), ...LINKS];
 
-// Перестройка k срабатывает, когда линия приходит в узел EVENTS[k].node
-// в состоянии k; после неё лабиринт переходит в состояние k + 1.
-export const EVENTS = [
-  { node: 'E1', kind: 'gate',  text: '«План был хороший. 2026-й его не согласовал».' },
-  { node: 'E2', kind: 'turn',  text: '«Маршрут изменён. Уведомление придёт задним числом».' },
-  { node: 'E3', kind: 'fence', text: '«Выход перенесли. А что, в 2026-м вас предупреждали?»' },
-];
+// Сменные отрезки: k — номер перестройки; old закрывается, now открывается.
+export const SWAPS = DISTRICTS.flatMap((d, k) => d.swaps.map(s => ({ k, ...s, old: [s.u, s.v], now: [s.u, s.w] })));
+
+// ---------- Расположение ----------
+export const VIEW = { w: 0, h: 0, mode: '' };
+export const NODES = {};
+const NAMES = [...new Set(BASE.flat())];
+const GAP = 25;                                    // добавка между районами: там река и ряд ёлок
+const shift = (n, salt) => {                      // лёгкая неровность, чтобы улицы не были сеткой
+  let h = salt; for (const c of n) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return ((h >>> 8) % 1000) / 1000 * 18 - 9;
+};
+export function setLayout(mode) {
+  const tall = mode === 'tall';
+  Object.assign(VIEW, tall ? { w: 848, h: 1348 } : { w: 1350, h: 730 }, { mode });
+  for (const n of NAMES) {
+    const k = 'abc'.indexOf(n[0]), c = +n[1], along = (k * 4 + +n[2]) * 100 + k * GAP;
+    const d = shift(n, 7), e = shift(n, 99) * .6;      // вдоль хода места меньше
+    const p = tall ? [46 + c * 108, 1240 - along] : [100 + along, 56 + c * 88];
+    NODES[n] = [Math.round(p[0] + d), Math.round(p[1] + e)];
+  }
+}
+// Какое расположение крупнее в данном окне и во сколько раз его масштабировать.
+export function fitLayout(boxW, boxH) {
+  const s = { tall: Math.min(boxW / 848, boxH / 1348), wide: Math.min(boxW / 1350, boxH / 730) };
+  const mode = s.tall >= s.wide ? 'tall' : 'wide';
+  return { mode, scale: s[mode] };
+}
+setLayout('tall');
 
 export const DEAD_END_JOKES = [
   '«Здесь был выход. По предварительным данным».',
@@ -105,34 +107,32 @@ export const FINALE = {
   wish: 'С Новым годом!',
 };
 
-export const ALL_EDGES = [...FIXED, ...CHOICES.flat(), ...DEAD];
-const key = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
+// ---------- Граф ----------
+export const key = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
+export const ALL_EDGES = [...BASE, ...SWAPS.map(s => s.now)];
 
-export function openEdges(stage) {
-  return [...FIXED, ...DEAD, ...STAGES[stage].flatMap(i => CHOICES[i])];
-}
-
-export function adjacency(stage) {
-  const adj = {};
-  for (const n of Object.keys(NODES)) adj[n] = [];
-  for (const [a, b] of openEdges(stage)) { adj[a].push(b); adj[b].push(a); }
+const OPEN = [0, 1, 2, 3].map(stage => {
+  const done = SWAPS.filter(s => s.k < stage), closed = new Set(done.map(s => key(...s.old)));
+  return [...BASE.filter(e => !closed.has(key(...e))), ...done.map(s => s.now)];
+});
+const ADJ = OPEN.map(edges => {
+  const adj = Object.fromEntries(NAMES.map(n => [n, []]));
+  for (const [a, b] of edges) { adj[a].push(b); adj[b].push(a); }
   return adj;
-}
-
-export function isOpen(stage, a, b) {
-  return openEdges(stage).some(([x, y]) => key(x, y) === key(a, b));
-}
+});
+export const openEdges = stage => OPEN[stage];
+export const adjacency = stage => ADJ[stage];
+export const isDeadEnd = (stage, n) => ADJ[stage][n].length === 1 && n !== START && n !== EXIT;
 
 // Все простые пути между двумя узлами в данном состоянии.
 export function simplePaths(stage, from = START, to = EXIT) {
-  const adj = adjacency(stage), out = [];
-  (function dfs(n, seen, path) {
-    if (n === to) { out.push(path); return; }
-    for (const m of adj[n]) if (!seen.has(m)) dfs(m, new Set([...seen, m]), [...path, m]);
-  })(from, new Set([from]), [from]);
+  const adj = ADJ[stage], out = [], path = [from];
+  (function dfs(n) {
+    if (n === to) { out.push(path.slice()); return; }
+    for (const m of adj[n]) if (!path.includes(m)) { path.push(m); dfs(m); path.pop(); }
+  })(from);
   return out;
 }
-
 export function solution(stage) {
   const p = simplePaths(stage);
   return p.length === 1 ? p[0] : null;
@@ -163,24 +163,6 @@ export class Walker {
   constructor(stage = 0) { this.stage = stage; this.reset(); }
 
   reset() { this.trail = [START]; this.cur = null; }
-
-  // Тупик стирает только текущий участок: линия гаснет до последней точки
-  // перестройки, которую она ещё проходит. Если игрок вернулся назад за эту
-  // точку и свернул в тупик раньше неё, линия гаснет до предыдущей точки
-  // (или до входа) — сброс никогда не переносит линию вперёд.
-  checkpointTrail() {
-    const path = solution(this.stage);
-    let common = 0;
-    while (common < this.trail.length && this.trail[common] === path[common]) common++;
-    let end = 1; // только вход
-    for (let k = 0; k < this.stage; k++) {
-      const i = path.indexOf(EVENTS[k].node);
-      if (i >= 0 && i < common) end = i + 1;
-    }
-    return path.slice(0, end);
-  }
-
-  resetToCheckpoint() { this.trail = this.checkpointTrail(); this.cur = null; }
 
   get last() { return this.trail[this.trail.length - 1]; }
 
@@ -273,19 +255,25 @@ export class Walker {
     for (let j = this.cur ? i : i - 1; j < sol.length - 1; j++) if (adj[sol[j]].length >= 3) return sol[j];
     return null;
   }
-}
 
-// ---------- Камера ----------
-// Размер окна в единицах карты: на телефоне узкое и высокое, на компьютере шире.
-// Окно намеренно меньше района: конец ложной ветви не виден от развилки.
-export function viewSize(boxW, boxH) {
-  const k = boxH / boxW;
-  if (k >= 1) { const w = 520; return { w, h: Math.min(800, w * k) }; }
-  const h = 600; return { w: Math.min(740, h / k), h };
-}
-export function clampCamera([x, y], v) {
-  return [Math.max(v.w / 2, Math.min(VIEW.w - v.w / 2, x)), Math.max(v.h / 2, Math.min(VIEW.h - v.h / 2, y))];
-}
-export function inView(p, cam, v, margin = 0) {
-  return Math.abs(p[0] - cam[0]) < v.w / 2 + margin && Math.abs(p[1] - cam[1]) < v.h / 2 + margin;
+  // Нажатие: узлы, которые линия пройдёт до target, или null. По своей линии
+  // назад — сколько угодно; вперёд — не дальше первой развилки, за игрока
+  // выбор не делается.
+  tapPath(target) {
+    const adj = adjacency(this.stage), [path] = simplePaths(this.stage, this.last, target);
+    const decides = n => !this.trail.includes(n) && (adj[n].length !== 2 || EVENTS[this.stage]?.node === n);
+    if (path.slice(1, -1).some(decides)) return null;
+    if (!this.cur || path[1] === this.cur.to) path.shift();
+    return path.length ? path : null;
+  }
+
+  // Ближайшие места выбора (развилка, тупик, точка перестройки) по каждой улице.
+  choices() {
+    const adj = adjacency(this.stage), prev = this.trail[this.trail.length - 2];
+    const starts = this.cur ? [[this.last, this.cur.to]] : adj[this.last].filter(n => n !== prev).map(n => [this.last, n]);
+    return starts.map(([a, b]) => {
+      while (adj[b].length === 2 && EVENTS[this.stage]?.node !== b) [a, b] = [b, adj[b].find(n => n !== a)];
+      return b;
+    });
+  }
 }

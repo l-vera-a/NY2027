@@ -1,8 +1,8 @@
 import {
-  NODES, EXIT, CHOICES, DEAD_ENDS, STAGES, EVENTS, DEAD_END_JOKES, FINALE,
-  Walker, dist, lerp, solution, adjacency, viewSize, clampCamera, inView, eventOf, isOldPassage,
+  NODES, VIEW, EXIT, SWAPS, EVENTS, DEAD_END_JOKES, FINALE,
+  Walker, dist, lerp, solution, setLayout, fitLayout, isDeadEnd,
 } from './maze.js';
-import { buildWorld, setChoice, el, seg, poly } from './scene.js';
+import { buildWorld, setStage, setBarrier, turnRoad, el, seg, poly } from './scene.js';
 import { sound } from './audio.js';
 
 const $ = s => document.querySelector(s);
@@ -25,10 +25,9 @@ function tick(dt) {
 }
 
 // ---------------- Слои карты ----------------
-// #world — весь городок, большой статичный слой, камера двигает его через transform.
-// #map   — слой размером с окно: линия, точки, подсветка; принимает касания.
+// #world — городок и дорожки, #map — линия, точки, подсветка и касания.
+// Оба слоя одного размера и показывают лабиринт целиком, от 2026 до 2027.
 const world = $('#world'), svg = $('#map'), stageBox = $('#stage');
-const W = buildWorld(world);
 const R = {};
 {
   const g = attrs => el('g', { fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...attrs }, svg);
@@ -51,54 +50,39 @@ const R = {};
 const S = {
   mode: 'splash',            // splash | play | frozen | finale
   walker: new Walker(0),
-  dragging: false, pid: null, last: null, virt: null, walking: false,
+  dragging: false, pid: null, last: null, walking: false,
   best: 0, idle: 0, hint: false, joke: 0,
-  shown: null,               // точка конца линии во время анимации сброса/финала
 };
 const HINT_AFTER = 12000;
-const headPos = () => S.shown || S.walker.head();
 
-// ---------------- Камера ----------------
-const cam = { x: 0, y: 0, v: { w: 520, h: 700 }, scale: 1, focus: null };
+// ---------------- Размер поля ----------------
+// Расположение выбирается по форме окна: вертикальное или горизонтальное.
+// Граф один и тот же, поэтому поворот телефона не сбивает прохождение.
+let scale = 1;
 function layout() {
-  const box = $('#board').getBoundingClientRect();
-  if (!box.width || !box.height) return;
-  cam.v = viewSize(box.width, box.height);
-  cam.scale = Math.min(box.width / cam.v.w, box.height / cam.v.h);
-  const w = cam.v.w * cam.scale, h = cam.v.h * cam.scale;
-  stageBox.style.width = w + 'px'; stageBox.style.height = h + 'px';
-  const vb = world.viewBox.baseVal;
-  world.style.width = vb.width * cam.scale + 'px'; world.style.height = vb.height * cam.scale + 'px';
-  snapCamera();
-}
-function cameraTarget() {
-  if (cam.focus) return clampCamera(cam.focus, cam.v);
-  const h = headPos();
-  if (!S.dragging) return clampCamera(h, cam.v);
-  // Пока линию ведут, карта не дёргается за каждым движением: камера трогается,
-  // только когда конец линии выходит из средней части окна.
-  const dx = cam.v.w * 0.17, dy = cam.v.h * 0.17;
-  const hold = (c, p, d) => (p > c + d ? p - d : p < c - d ? p + d : c);
-  return clampCamera([hold(cam.x, h[0], dx), hold(cam.y, h[1], dy)], cam.v);
-}
-function snapCamera() { [cam.x, cam.y] = clampCamera(cam.focus || headPos(), cam.v); applyCamera(); }
-function moveCamera(dt) {
-  const [tx, ty] = cameraTarget(), k = 1 - Math.exp(-dt / 280);
-  if (Math.abs(tx - cam.x) + Math.abs(ty - cam.y) < 0.05) return;
-  cam.x += (tx - cam.x) * k; cam.y += (ty - cam.y) * k;
-  applyCamera();
-}
-function applyCamera() {
-  const x = cam.x - cam.v.w / 2, y = cam.y - cam.v.h / 2;
-  world.style.transform = `translate3d(${(-x * cam.scale).toFixed(2)}px, ${(-y * cam.scale).toFixed(2)}px, 0)`;
-  svg.setAttribute('viewBox', `${x.toFixed(2)} ${y.toFixed(2)} ${cam.v.w} ${cam.v.h}`);
+  const box = $('#board'), cs = getComputedStyle(box);
+  const w = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const h = box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  if (w <= 0 || h <= 0) return;
+  let fit = fitLayout(w, h);
+  if (fit.mode !== VIEW.mode || !world.firstChild) {
+    if (S.mode === 'frozen') fit = { mode: VIEW.mode, scale: Math.min(w / VIEW.w, h / VIEW.h) };   // дождёмся конца перестройки
+    else { endDrag(); hideHint(); setLayout(fit.mode); buildWorld(world); applyStage(S.walker.stage); }
+  }
+  scale = fit.scale;
+  stageBox.style.width = VIEW.w * scale + 'px'; stageBox.style.height = VIEW.h * scale + 'px';
+  svg.setAttribute('viewBox', `0 0 ${VIEW.w} ${VIEW.h}`);
+  render();
 }
 addEventListener('resize', layout);
 
-function applyStage(stage, animate) {
-  if (!animate) world.classList.add('no-anim');
-  CHOICES.forEach((_, i) => setChoice(i, stage));
-  if (!animate) { world.getBoundingClientRect(); requestAnimationFrame(() => world.classList.remove('no-anim')); }
+function applyStage(stage) {
+  world.classList.add('no-anim');
+  setStage(stage);
+  world.getBoundingClientRect(); requestAnimationFrame(() => world.classList.remove('no-anim'));
+  markProgress(stage);
+}
+function markProgress(stage) {
   document.querySelectorAll('.progress i').forEach(d => d.classList.toggle('done', Number(d.dataset.step) < stage));
 }
 
@@ -109,27 +93,29 @@ function render() {
   drawHead();
   const ready = S.mode === 'play' && !S.dragging && !S.walking;
   R.headRing.style.display = ready ? '' : 'none';
-  // Светлые точки стоят у всех соседних узлов одинаково и не выдают верный путь.
+  // Светлые точки стоят у ближайшего места выбора на каждой улице, все одинаковые:
+  // это может быть и развилка, и тупик.
   R.taps.replaceChildren();
-  if (ready) {
-    const w = S.walker, prev = w.trail[w.trail.length - 2];
-    for (const n of tapTargets()) {
-      if (w.cur ? n === w.last : n === prev) continue; // назад — без точки, но касание работает
-      const [cx, cy] = NODES[n];
-      el('circle', { cx, cy, r: 13, fill: '#ffd98a', opacity: '.25' }, R.taps);
-      el('circle', { cx, cy, r: 6.5, fill: '#fff1c4', class: 'tap-dot', 'data-node': n }, R.taps);
-    }
+  if (ready) for (const n of S.walker.choices()) {
+    const [cx, cy] = NODES[n];
+    el('circle', { cx, cy, r: 17, fill: '#ffd98a', opacity: '.25' }, R.taps);
+    el('circle', { cx, cy, r: 8, fill: '#fff1c4', class: 'tap-dot', 'data-node': n }, R.taps);
   }
 }
 function drawHead() {
-  const [x, y] = headPos();
+  const [x, y] = S.walker.head();
   for (const c of [R.head, R.headGlow, R.headRing]) { c.setAttribute('cx', x); c.setAttribute('cy', y); }
 }
 
 let toastId = 0;
 function toast(text, ms = 4200) {
   const t = $('#toast'), id = ++toastId;
-  t.textContent = text; t.classList.add('show');
+  // «2026-й» и подобные слова не рвём на переносе
+  t.replaceChildren(...text.split(/(\S*-\S*)/).map((w, i) => {
+    if (i % 2 === 0) return w;
+    const e = document.createElement('span'); e.style.whiteSpace = 'nowrap'; e.textContent = w; return e;
+  }));
+  t.classList.add('show');
   after(ms, () => { if (toastId === id) t.classList.remove('show'); });
 }
 
@@ -140,8 +126,7 @@ function noteProgress() {
   if (p > S.best) { S.best = p; S.idle = 0; hideHint(); }
 }
 
-// Подсказка: только сама развилка, без направления. Если её не видно, камера
-// ненадолго показывает её и возвращается к концу линии.
+// Подсказка: только сама развилка, без направления.
 function showHint() {
   const n = S.walker.hintNode();
   S.hint = true;
@@ -149,10 +134,6 @@ function showHint() {
   const [x, y] = NODES[n];
   for (const c of [R.hintRing, R.hintDot]) { c.setAttribute('cx', x); c.setAttribute('cy', y); }
   R.hint.setAttribute('opacity', 1);
-  if (!inView(NODES[n], [cam.x, cam.y], cam.v, -40)) {
-    cam.focus = NODES[n];
-    after(2200, () => { if (S.mode === 'play') cam.focus = null; });
-  }
 }
 function hideHint() { R.hint.setAttribute('opacity', 0); S.hint = false; }
 
@@ -163,77 +144,46 @@ function endDrag() {
 }
 
 function onWalkEvent(e) {
-  if (e.type === 'offroad') return false;        // линия просто стоит, штрафа нет
+  if (e.type === 'offroad') return true;        // линия просто стоит, штрафа нет
   const n = e.node, w = S.walker;
   if (n === EXIT) { finale(); return false; }
-  if (DEAD_ENDS.includes(n)) { deadEnd(); return false; }
   if (w.stage < 3 && EVENTS[w.stage].node === n) { rebuild(); return false; }
+  if (isDeadEnd(w.stage, n)) {                   // обычный тупик: шутка, линия остаётся, можно вернуться
+    toast(DEAD_END_JOKES[S.joke++ % DEAD_END_JOKES.length], 4000);
+    sound.fx('deadend');
+  }
   noteProgress();
   return true;
 }
 
 // ---------------- Перестройка ----------------
-// Камера встаёт на развилку, старый проход закрывается, потом открываются оба
-// новых. Они подсвечены одинаково: видно, что изменилось, но не куда идти.
+// Два отрезка впереди поворачиваются вокруг своих развилок и соединяют другие
+// улицы. Один меняет верный путь, другой — ложный; выглядят они одинаково.
+// Под линией игрока ничего не меняется.
 function rebuild() {
   const w = S.walker, k = w.stage, ev = EVENTS[k];
   S.mode = 'frozen'; endDrag(); hideHint();
   w.stage = k + 1;                               // правила меняются сразу, картинка — по шагам
-  cam.focus = NODES[ev.node];
-  toast(ev.text, 5200);
+  toast(ev.text, 5600);
   sound.fx('stumble');
-  const mine = CHOICES.map((_, i) => i).filter(i => eventOf(i) === k);
-  const old = mine.filter(isOldPassage), fresh = mine.filter(i => STAGES[k + 1].includes(i));
-  const strokes = (list, color) => list.flatMap(i => [[26, .3], [9, .9]].map(([sw, op]) =>
-    el('path', { d: seg(...CHOICES[i][0].map(n => NODES[n])), stroke: color, 'stroke-width': sw, opacity: op, 'data-choice': i }, R.flash)));
+  const mine = SWAPS.map((_, i) => i).filter(i => SWAPS[i].k === k);
+  const glow = (edge, i, color) => [[34, .3], [11, .95]].forEach(([sw, op]) =>
+    el('path', { d: seg(...edge.map(n => NODES[n])), stroke: color, 'stroke-width': sw, opacity: op, 'data-swap': i }, R.flash));
   R.flash.replaceChildren(); R.flash.setAttribute('opacity', 0);
-  after(550, () => {
+  mine.forEach(i => glow(SWAPS[i].old, i, '#ff9d8a'));
+  after(300, () => tween(800, p => R.flash.setAttribute('opacity', Math.min(1, p * 4, (1 - p) * 4).toFixed(3)), () => {
+    R.flash.replaceChildren();
     const board = $('#board');
     board.classList.remove('shake'); void board.offsetWidth; board.classList.add('shake');
     if (ev.kind !== 'turn') sound.fx('gate');
-    strokes(old, '#ff9d8a');
-    old.forEach(i => setChoice(i, k + 1));
-    tween(900, p => R.flash.setAttribute('opacity', Math.sin(p * Math.PI).toFixed(3)), () => {
-      R.flash.replaceChildren();
-      applyStage(k + 1, true);
-      const from = NODES[ev.node], o = NODES[CHOICES[old[0]][0][1]], base = Math.atan2(o[1] - from[1], o[0] - from[0]);
-      const lines = strokes(fresh, '#ffe9a8');
-      tween(2000, p => {
-        R.flash.setAttribute('opacity', Math.min(1, p * 6, (1 - p) * 4).toFixed(3));
-        if (ev.kind !== 'turn') return;
-        // «Повернулись дорожки»: свет старой дорожки расходится сразу к обеим новым.
-        const e = 1 - Math.pow(1 - Math.min(1, p * 2), 3);
-        for (const l of lines) {
-          const to = NODES[CHOICES[l.dataset.choice][0][1]];
-          const d = Math.atan2(to[1] - from[1], to[0] - from[0]) - base;
-          l.setAttribute('transform', `rotate(${(-(1 - e) * Math.atan2(Math.sin(d), Math.cos(d)) * 180 / Math.PI).toFixed(1)} ${from[0]} ${from[1]})`);
-        }
-      }, () => R.flash.replaceChildren());
-      after(1100, () => { cam.focus = null; S.mode = 'play'; S.idle = 0; noteProgress(); render(); });
+    mine.forEach(i => setBarrier(i, true));
+    tween(1000, p => mine.forEach(i => turnRoad(i, p * p * (3 - 2 * p))), () => {
+      setStage(k + 1); markProgress(k + 1);
+      mine.forEach(i => glow(SWAPS[i].now, i, '#ffe9a8'));
+      tween(2600, p => R.flash.setAttribute('opacity', Math.min(1, p * 8, (1 - p) * 3).toFixed(3)), () => R.flash.replaceChildren());
+      after(700, () => { S.mode = 'play'; S.idle = 0; noteProgress(); layout(); });
     });
-  });
-}
-
-// ---------------- Тупик ----------------
-function deadEnd() {
-  S.mode = 'frozen'; endDrag(); hideHint();
-  toast(DEAD_END_JOKES[S.joke++ % DEAD_END_JOKES.length], 4000);
-  sound.fx('deadend');
-  after(1300, () => {
-    const L = R.core.getTotalLength(), target = S.walker.checkpointTrail();
-    const Lc = target.slice(1).reduce((sum, n, i) => sum + dist(NODES[target[i]], NODES[n]), 0);
-    R.line.forEach(p => p.setAttribute('stroke-dasharray', `${L} ${L + 10}`));
-    tween(Math.min(1700, 500 + (L - Lc) * 0.8), p => {
-      const e = p * p * (3 - 2 * p), shown = L - (L - Lc) * e, pt = R.core.getPointAtLength(shown);
-      R.line.forEach(q => q.setAttribute('stroke-dashoffset', (L - shown).toFixed(1)));
-      S.shown = [pt.x, pt.y]; drawHead();
-    }, () => {
-      R.line.forEach(q => { q.removeAttribute('stroke-dasharray'); q.removeAttribute('stroke-dashoffset'); });
-      S.shown = null;
-      S.walker.resetToCheckpoint();   // до последней пройденной перестройки, не вперёд
-      S.mode = 'play'; S.idle = 0; render();
-    });
-  });
+  }));
 }
 
 // ---------------- Финал ----------------
@@ -242,13 +192,11 @@ function finale() {
   sound.fx('bells');
   const L = R.core.getTotalLength();
   R.runner.setAttribute('opacity', .95);
-  tween(3600, p => {                              // свет пробегает весь путь, камера летит за ним
+  tween(3600, p => {                              // свет пробегает весь путь, он проходит через весь городок
     const e = p * p * (3 - 2 * p), pt = R.core.getPointAtLength(L * e);
     R.runner.setAttribute('cx', pt.x); R.runner.setAttribute('cy', pt.y);
-    cam.focus = [pt.x, pt.y];
   }, () => {
     R.runner.setAttribute('opacity', 0);
-    cam.focus = null;
     world.classList.add('lit-city');
     after(1300, () => {
       $('#fin-title').textContent = FINALE.title;
@@ -267,71 +215,57 @@ function restart() {
   world.classList.remove('lit-city');
   R.flash.replaceChildren();
   S.walker = new Walker(0);
-  Object.assign(S, { mode: 'play', best: 0, idle: 0, joke: 0, shown: null, walking: false });
-  cam.focus = null;
-  hideHint(); applyStage(0, false); render(); snapCamera();
+  Object.assign(S, { mode: 'play', best: 0, idle: 0, joke: 0, walking: false });
+  hideHint(); applyStage(0); layout();
 }
 
 // ---------------- Ввод ----------------
 function toMap(e) {
   const r = stageBox.getBoundingClientRect();
-  return [cam.x + (e.clientX - r.left - r.width / 2) / cam.scale, cam.y + (e.clientY - r.top - r.height / 2) / cam.scale];
+  return [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale];
 }
 
-// Узлы, до которых можно дойти одним касанием: соседи по открытым дорожкам,
-// а если линия остановилась посреди дорожки — два конца этой дорожки.
-function tapTargets() {
-  const w = S.walker;
-  return w.cur ? [w.last, w.cur.to] : adjacency(w.stage)[w.last];
-}
-
-function walkTo(node) {
-  const from = S.walker.head(), to = NODES[node];
-  let prev = from;
-  S.walking = true; cam.focus = null; render();
-  tween(140 + dist(from, to) * 1.1, p => {
-    if (!S.walking) return;
+// Нажатие ведёт линию вперёд до выбранной точки, но не дальше ближайшей
+// развилки, или назад по уже пройденному пути.
+function walkAlong(path) {
+  if (!path.length || !S.walking || S.mode !== 'play') { S.walking = false; render(); return; }
+  const from = S.walker.head(), node = path[0], to = NODES[node];
+  let prev = from, stop = false;
+  render();
+  tween(80 + dist(from, to) * 1.3, p => {
+    if (stop || S.mode !== 'play') return;
     const q = lerp(from, to, p), w = S.walker;
-    w.drag(prev, q, e => {
-      if (e.type !== 'arrive') return false;
-      S.walking = false;                         // одно касание — одна дорожка
-      onWalkEvent(e);
-      return false;
-    });
+    w.drag(prev, q, e => { if (e.type === 'arrive') stop = onWalkEvent(e) === false || S.mode !== 'play'; return false; });
     prev = q; render();
-  }, () => { S.walking = false; render(); });
+  }, () => {
+    if (stop || S.walker.last !== node || S.walker.cur) { S.walking = false; render(); } else walkAlong(path.slice(1));
+  });
 }
 
 svg.addEventListener('pointerdown', e => {
   if (S.mode !== 'play' || S.dragging || S.walking) return;
-  const p = toMap(e), head = S.walker.head(), reach = Math.max(34, 30 / cam.scale);
-  if (dist(p, head) <= reach) {
+  const p = toMap(e), head = S.walker.head(), reach = Math.max(38, 22 / scale);
+  // Рядом с концом линии — ведение; ближе к другой светлой точке — нажатие.
+  const target = Object.keys(NODES).map(n => [dist(p, NODES[n]), n]).sort((a, b) => a[0] - b[0])[0];
+  if (dist(p, head) <= reach && dist(p, head) <= target[0] + 12) {
     e.preventDefault();
-    cam.focus = null;
-    S.dragging = true; S.pid = e.pointerId; S.last = [e.clientX, e.clientY]; S.virt = head;
+    S.dragging = true; S.pid = e.pointerId; S.last = p;
     svg.setPointerCapture(e.pointerId);
     render();
     return;
   }
-  const next = tapTargets().filter(n => dist(p, NODES[n]) <= reach)
-    .sort((a, b) => dist(p, NODES[a]) - dist(p, NODES[b]))[0];
-  if (next) { e.preventDefault(); walkTo(next); }
+  const path = target[0] <= 54 && S.walker.tapPath(target[1]);
+  if (path) { e.preventDefault(); S.walking = true; walkAlong(path); }
 });
 
-// Линия повторяет движение пальца, а не его место на экране: карта под пальцем
-// едет, и иначе линия «убегала» бы сама. Поводок не даёт указателю уйти от
-// конца линии дальше LEASH, поэтому упереться в стену и повернуть можно без отрыва.
-const LEASH = 34;
 svg.addEventListener('pointermove', e => {
   if (!S.dragging || e.pointerId !== S.pid || S.mode !== 'play') return;
   const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
   for (const ev of (list.length ? list : [e])) {
-    const to = [S.virt[0] + (ev.clientX - S.last[0]) / cam.scale, S.virt[1] + (ev.clientY - S.last[1]) / cam.scale];
-    S.last = [ev.clientX, ev.clientY];
-    S.walker.drag(S.virt, to, onWalkEvent);
+    const p = toMap(ev);
+    S.walker.drag(S.last, p, onWalkEvent);
+    S.last = p;
     if (!S.dragging || S.mode !== 'play') break;
-    const h = S.walker.head(), d = dist(h, to);
-    S.virt = d > LEASH ? lerp(h, to, LEASH / d) : to;
   }
   render();
 });
@@ -352,7 +286,7 @@ $('#go').addEventListener('click', () => {
   $('#splash').hidden = true;
   $('#game').hidden = false;
   S.mode = 'play'; S.idle = 0;
-  layout(); render();
+  layout();
   toast('Веди линию — или нажимай на светлые точки впереди', 3500);
 });
 $('#again').addEventListener('click', restart);
@@ -406,22 +340,19 @@ function frame(ts) {
   const dt = Math.min(250, ts - lastTs); lastTs = ts;
   if (!paused) {
     tick(dt);
-    if (S.mode !== 'splash') moveCamera(dt);
     snow.update(dt); snow.draw();
     if (S.mode === 'play' && !S.hint && !S.dragging) { S.idle += dt; if (S.idle > HINT_AFTER) showHint(); }
   }
   requestAnimationFrame(frame);
 }
 
-applyStage(0, false);
-render();
 requestAnimationFrame(frame);
 
 // Для автотестов
 window.__ny2027 = {
-  S, cam, NODES,
+  S, NODES, VIEW, get scale() { return scale; },
   toScreen(node) {
     const r = stageBox.getBoundingClientRect(), p = node === '@head' ? S.walker.head() : NODES[node];
-    return [r.left + r.width / 2 + (p[0] - cam.x) * cam.scale, r.top + r.height / 2 + (p[1] - cam.y) * cam.scale];
+    return [r.left + p[0] * scale, r.top + p[1] * scale];
   },
 };

@@ -1,7 +1,6 @@
-// Отрисовка мира (статичный слой). Без SVG-фильтров: слой большой и на телефоне
-// должен двигаться камерой без перерисовки.
-import { VIEW, NODES, FIXED, CHOICES, DEAD, EVENTS, STAGES, eventOf, isOldPassage, dist, lerp } from './maze.js';
-import { SCENERY, LAMPS, RIVER, BRIDGES, BARRIERS, STUB, rnd, segDist } from './scenery.js';
+// Отрисовка городка и дорожек. Весь лабиринт целиком, один статичный слой.
+import { VIEW, NODES, BASE, SWAPS, EVENTS, ALL_EDGES, key, dist, lerp } from './maze.js';
+import { buildScenery, rnd, segDist, swing, STUB } from './scenery.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 export function el(tag, attrs = {}, parent) {
@@ -12,16 +11,16 @@ export function el(tag, attrs = {}, parent) {
 }
 export const seg = (a, b) => `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`;
 export const poly = pts => pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
-const angle = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
 
-
-const R = { choice: CHOICES.map(() => ({ road: [], stub: [] })) };
+let R = null;
 
 export function buildWorld(svg) {
-  const rand = rnd(2027);
+  const rand = rnd(2027), tall = VIEW.mode === 'tall', D = buildScenery();
+  R = { swap: SWAPS.map(() => ({ old: [], now: [], stub: [] })) };
+  svg.replaceChildren();
   svg.setAttribute('viewBox', `0 0 ${VIEW.w} ${VIEW.h}`);
   el('defs', {}, svg).innerHTML = `
-    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="ground" ${tall ? 'x1="0" y1="0"' : 'x1="1" y1="0"'} ${tall ? 'x2="0" y2="1"' : 'x2="0" y2="0"'}>
       <stop offset="0" stop-color="#1c2850"/><stop offset=".3" stop-color="#223763"/>
       <stop offset=".5" stop-color="#24426a"/><stop offset=".7" stop-color="#2b4369"/><stop offset="1" stop-color="#354a6e"/>
     </linearGradient>
@@ -37,94 +36,91 @@ export function buildWorld(svg) {
 
   // Земля, сугробы, искры
   el('rect', { width: VIEW.w, height: VIEW.h, fill: 'url(#ground)' }, svg);
-  for (let i = 0; i < 230; i++) el('ellipse', { cx: rand() * VIEW.w, cy: rand() * VIEW.h, rx: 24 + rand() * 60, ry: 8 + rand() * 16, fill: '#9db2d6', opacity: (0.05 + rand() * 0.12).toFixed(2) }, svg);
-  for (let i = 0; i < 420; i++) el('circle', { cx: rand() * VIEW.w, cy: rand() * VIEW.h, r: (0.6 + rand() * 1.1).toFixed(1), fill: '#fff', opacity: (0.2 + rand() * 0.5).toFixed(2) }, svg);
-  for (const o of SCENERY) if (o.type === 'house' || o.type === 'church') el('circle', { cx: o.x, cy: o.y + 8, r: 72 * o.s, fill: 'url(#warm)', opacity: '.6' }, svg);
+  for (let i = 0; i < 90; i++) el('ellipse', { cx: rand() * VIEW.w, cy: rand() * VIEW.h, rx: 20 + rand() * 50, ry: 7 + rand() * 13, fill: '#9db2d6', opacity: (0.05 + rand() * 0.12).toFixed(2) }, svg);
+  for (let i = 0; i < 200; i++) el('circle', { cx: rand() * VIEW.w, cy: rand() * VIEW.h, r: (0.7 + rand() * 1.1).toFixed(1), fill: '#fff', opacity: (0.2 + rand() * 0.5).toFixed(2) }, svg);
+  for (const o of D.things) if (o.type === 'house' || o.type === 'church') el('circle', { cx: o.x, cy: o.y + 6, r: 70 * o.s, fill: 'url(#warm)', opacity: '.6' }, svg);
 
-  // Река во всю ширину
-  const water = { d: poly(RIVER), fill: 'none', 'stroke-linejoin': 'round' };
-  el('path', { ...water, stroke: '#c5d3e8', 'stroke-width': 58 }, svg);
-  el('path', { ...water, stroke: '#14274a', 'stroke-width': 46 }, svg);
-  el('path', { ...water, stroke: '#2a4a7c', 'stroke-width': 20, opacity: '.55' }, svg);
+  // Река отделяет первый район от второго
+  const water = { d: poly(D.river), fill: 'none', 'stroke-linejoin': 'round' };
+  el('path', { ...water, stroke: '#c5d3e8', 'stroke-width': 44 }, svg);
+  el('path', { ...water, stroke: '#14274a', 'stroke-width': 35 }, svg);
+  el('path', { ...water, stroke: '#2a4a7c', 'stroke-width': 15, opacity: '.55' }, svg);
   el('path', { ...water, stroke: '#ffd88f', 'stroke-width': 2.5, 'stroke-dasharray': '9 60', opacity: '.6' }, svg);
 
   // Дорожки: общие слои, чтобы на развилках не было швов. У каждого сменного
-  // прохода в слое своя подгруппа; у старого — ещё короткий «пенёк» у развилки,
-  // который остаётся за закрытой калиткой.
-  const entrance = [NODES.S, [NODES.S[0], VIEW.h + 30]];
+  // отрезка своя подгруппа в каждом слое; от закрытого остаётся короткий
+  // «пенёк» у развилки v, за которым стоит преграда.
+  const swapped = new Set(SWAPS.map(s => key(...s.old)));
+  const fixed = BASE.filter(e => !swapped.has(key(...e)));
+  const sub = (i, kind, g) => { const x = el('g', { class: 'swap-road', 'data-swap': i, 'data-kind': kind, opacity: 0 }, g); R.swap[i][kind].push(x); return x; };
   const layer = (stroke, width, extra = {}) => {
     const g = el('g', { fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...extra }, svg);
-    for (const [a, b] of [...FIXED, ...DEAD]) el('path', { d: seg(NODES[a], NODES[b]) }, g);
-    el('path', { d: seg(...entrance) }, g);
-    CHOICES.forEach((pair, i) => {
-      const sub = el('g', { class: 'choice-road', 'data-choice': i, opacity: 0 }, g);
-      for (const [a, b] of pair) el('path', { d: seg(NODES[a], NODES[b]) }, sub);
-      R.choice[i].road.push(sub);
-      if (isOldPassage(i)) {
-        const [a, b] = pair[0].map(n => NODES[n]);
-        R.choice[i].stub.push(el('path', { d: seg(a, lerp(a, b, STUB / dist(a, b))), opacity: 0, class: 'choice-road' }, g));
-      }
+    for (const [a, b] of fixed) el('path', { d: seg(NODES[a], NODES[b]) }, g);
+    for (const q of D.gates) if (q.road) el('path', { d: seg(...q.road) }, g);
+    SWAPS.forEach((s, i) => {
+      const [U, V, W] = [s.u, s.v, s.w].map(n => NODES[n]);
+      el('path', { d: seg(U, V) }, sub(i, 'old', g));
+      el('path', { d: seg(U, W) }, sub(i, 'now', g));
+      el('path', { d: seg(V, lerp(V, U, STUB / dist(U, V))), 'stroke-linecap': 'butt' }, sub(i, 'stub', g));
     });
   };
-  layer('#0e1930', 46, { opacity: '.5', transform: 'translate(0 4)' });
-  layer('#eef3fa', 40);
-  layer('#aebdd3', 34);
-  layer('url(#cobble)', 27);
+  layer('#0e1930', 47, { opacity: '.5', transform: 'translate(0 3)' });
+  layer('#eef3fa', 42);
+  layer('#aebdd3', 36);
+  layer('url(#cobble)', 30);
 
-  // Каменные перила мостов
-  for (const b of BRIDGES) {
-    const parent = b.choice == null ? svg : R.choice[b.choice].road[3];
-    const g = el('g', { transform: `translate(${b.p[0].toFixed(1)} ${b.p[1].toFixed(1)}) rotate(${b.angle.toFixed(1)})`, stroke: 'none' }, parent);
-    for (const y of [-24, 16]) el('rect', { x: -b.len / 2, y, width: b.len, height: 8, rx: 4, fill: '#e8eef7', stroke: '#7f8ea6', 'stroke-width': 1.5 }, g);
-  }
+  // Каменные перила моста
+  const br = el('g', { transform: `translate(${D.bridge.p[0].toFixed(1)} ${D.bridge.p[1].toFixed(1)}) rotate(${D.bridge.angle.toFixed(1)})` }, svg);
+  for (const y of [-25, 17]) el('rect', { x: -27, y, width: 54, height: 8, rx: 4, fill: '#e8eef7', stroke: '#7f8ea6', 'stroke-width': 1.5 }, br);
 
   // Гирлянды по бортикам: точки, попавшие на соседнюю дорожку, пропускаем.
-  const all = [...FIXED, ...DEAD, ...CHOICES.flat()];
-  const dotsFor = edges => {
+  const lights = (e, parent) => {
+    const [A, B] = e.map(n => NODES[n]), L = dist(A, B), ux = (B[0] - A[0]) / L, uy = (B[1] - A[1]) / L;
     let d = '';
-    for (const e of edges) {
-      const [A, B] = e.map(n => NODES[n]), L = dist(A, B), ux = (B[0] - A[0]) / L, uy = (B[1] - A[1]) / L;
-      for (const side of [-19, 19]) for (let t = 8; t < L; t += 14) {
-        const p = [A[0] + ux * t - uy * side, A[1] + uy * t + ux * side];
-        if (all.some(o => o !== e && o.some(n => e.includes(n)) && segDist(p, NODES[o[0]], NODES[o[1]]) < 19)) continue;
-        d += `M${p[0].toFixed(1)} ${p[1].toFixed(1)}h.01`;
-      }
+    for (const side of [-20, 20]) for (let t = 9; t < L; t += 16) {
+      const p = [A[0] + ux * t - uy * side, A[1] + uy * t + ux * side];
+      if (ALL_EDGES.some(o => o !== e && key(...o) !== key(...e) && segDist(p, NODES[o[0]], NODES[o[1]]) < 20.5)) continue;
+      d += `M${p[0].toFixed(1)} ${p[1].toFixed(1)}h.01`;
     }
-    return d;
-  };
-  const lights = (edges, i) => {
-    const g = el('g', { class: 'choice-road', fill: 'none', 'stroke-linecap': 'round' }, svg), d = dotsFor(edges);
-    el('path', { d, stroke: '#ffc75e', 'stroke-width': 9, opacity: '.22' }, g);
+    const g = el('g', { fill: 'none', 'stroke-linecap': 'round' }, parent);
+    el('path', { d, stroke: '#ffc75e', 'stroke-width': 9, opacity: '.2' }, g);
     el('path', { d, stroke: '#ffe0a0', 'stroke-width': 3.6 }, g);
-    if (i != null) { g.setAttribute('opacity', 0); R.choice[i].road.push(g); }
   };
-  lights([...FIXED, ...DEAD]);
-  CHOICES.forEach((c, i) => lights(c, i));
+  fixed.forEach(e => lights(e, svg));
+  SWAPS.forEach((s, i) => { lights(s.old, sub(i, 'old', svg)); lights(s.now, sub(i, 'now', svg)); });
 
-  // Преграда — только одна на закрытый проход, у самой развилки.
-  for (const b of BARRIERS) {
-    const g = el('g', { class: 'barrier-slot', 'data-choice': b.choice, opacity: 0, transform: `translate(${b.p[0].toFixed(1)} ${b.p[1].toFixed(1)}) rotate(${b.angle.toFixed(1)})` }, svg);
-    R.choice[b.choice].slot = g;
-    R.choice[b.choice].barrier = drawBarrier(EVENTS[eventOf(b.choice)].kind, el('g', { transform: 'scale(1.3)' }, g));
+  // Преграда — одна на закрытый отрезок. С другой стороны следов нет: дорожка повернулась.
+  for (const b of D.barriers) {
+    const g = el('g', { class: 'barrier-slot', 'data-swap': b.swap, opacity: 0, transform: `translate(${b.p[0].toFixed(1)} ${b.p[1].toFixed(1)}) rotate(${b.angle.toFixed(1)})` }, svg);
+    R.swap[b.swap].slot = g;
+    R.swap[b.swap].barrier = drawBarrier(EVENTS[SWAPS[b.swap].k].kind, g);
   }
-
-  drawGate(svg, NODES.S[0], NODES.S[1] + 82, '2026');
-  R.portal = drawGate(svg, NODES.X[0], NODES.X[1] - 78, '2027', true);
-  for (const [x, y] of LAMPS) drawLamp(x, y, svg);
-  for (const o of [...SCENERY].sort((p, q) => p.y - q.y)) drawThing(o, svg);
-  return R;
+  for (const [x, y] of D.lamps) drawLamp(x, y, svg);
+  for (const o of [...D.things].sort((p, q) => p.y - q.y)) drawThing(o, svg);
+  for (const g of D.gates) drawGate(svg, g.x, g.y, g.year, g.portal);
 }
 
-// Открыть/закрыть сменный проход. Ещё не открытый проход просто не виден.
 const HIDDEN = { gate: 'rotate(-88deg)', turn: 'rotate(200deg) scale(0)', fence: 'scale(.05, 0)' };
-export function setChoice(i, stage) {
-  const c = R.choice[i], open = STAGES[stage].includes(i), closed = !open && isOldPassage(i);
-  c.road.forEach(g => g.setAttribute('opacity', open ? 1 : 0));
-  c.stub.forEach(g => g.setAttribute('opacity', closed ? 1 : 0));
-  if (c.slot) {
-    c.slot.setAttribute('opacity', closed ? 1 : 0);
-    c.barrier.style.transform = closed ? 'none' : HIDDEN[EVENTS[eventOf(i)].kind];
-  }
+const show = (list, on) => list.forEach(g => g.setAttribute('opacity', on ? 1 : 0));
+
+// Состояние карты без анимации.
+export function setStage(stage) {
+  SWAPS.forEach((s, i) => {
+    const r = R.swap[i], done = s.k < stage;
+    show(r.old, !done); show(r.now, done); show(r.stub, done);
+    r.now.forEach(g => g.removeAttribute('transform'));
+    setBarrier(i, done);
+  });
+}
+export function setBarrier(i, on) {
+  R.swap[i].slot.setAttribute('opacity', on ? 1 : 0);
+  R.swap[i].barrier.style.transform = on ? 'none' : HIDDEN[EVENTS[SWAPS[i].k].kind];
+}
+// Поворот отрезка вокруг u: p = 0 — старое положение, p = 1 — новое.
+export function turnRoad(i, p) {
+  const r = R.swap[i], s = SWAPS[i], [x, y] = NODES[s.u];
+  show(r.old, false); show(r.now, true); show(r.stub, true);
+  r.now.forEach(g => g.setAttribute('transform', `rotate(${(swing(s) * (1 - p)).toFixed(2)} ${x} ${y})`));
 }
 
 function drawBarrier(kind, g) {
@@ -209,7 +205,7 @@ function drawThing(o, parent) {
 
 // Ворота: y — верх пролёта, пролёт 74 единицы высотой.
 function drawGate(svg, x, y, year, portal = false) {
-  const g = el('g', { transform: `translate(${x} ${y}) scale(1.35)` }, svg);
+  const g = el('g', { transform: `translate(${x} ${y}) scale(.8)` }, svg);
   const glow = el('circle', { cx: 0, cy: 26, r: 95, fill: 'url(#warm)', opacity: '.7', class: 'gate-glow' }, g);
   if (portal) el('path', { d: 'M-21 58V4Q0-20 21 4V58Z', fill: 'url(#portal)' }, g);
   const stone = { fill: '#b9a487', stroke: '#6d5a45', 'stroke-width': 1.5 };
