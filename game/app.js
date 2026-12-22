@@ -1,6 +1,6 @@
 import {
   NODES, VIEW, EXIT, SWAPS, EVENTS, DEAD_END_JOKES, FINALE,
-  Walker, dist, solution, setLayout, fitLayout, isDeadEnd,
+  Walker, dist, solution, adjacency, setLayout, fitLayout, isDeadEnd,
 } from './maze.js';
 import { buildWorld, setStage, setBarrier, turnRoad, el, seg, poly } from './scene.js';
 import { sound } from './audio.js';
@@ -31,6 +31,7 @@ const world = $('#world'), svg = $('#map'), stageBox = $('#stage');
 const R = {};
 {
   const g = attrs => el('g', { fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...attrs }, svg);
+  R.veil = el('rect', { x: -50, y: -50, width: 3000, height: 3000, fill: '#081226', opacity: 0 }, svg);
   R.flash = g({ class: 'flash' });
   R.hint = g({ class: 'hint', opacity: 0 });
   R.hintRing = el('circle', { r: 30, stroke: '#ffe7a8', 'stroke-width': 4, class: 'ring' }, R.hint);
@@ -66,7 +67,7 @@ function layout() {
   if (w <= 0 || h <= 0) return;
   const fit = fitLayout(w, h), same = world.firstChild && fit.mode === VIEW.mode && Math.abs(fit.h - VIEW.h) < 12;
   if (!same && S.mode !== 'frozen') {              // во время перестройки карту не перекладываем
-    endDrag(); hideHint(); setLayout(fit.mode, fit.h); buildWorld(world); applyStage(S.walker.stage);
+    endDrag(); hideHint(); hideNote(); setLayout(fit.mode, fit.h); buildWorld(world); applyStage(S.walker.stage);
   }
   scale = Math.min(w / VIEW.w, h / VIEW.h);
   stageBox.style.width = VIEW.w * scale + 'px'; stageBox.style.height = VIEW.h * scale + 'px';
@@ -110,16 +111,47 @@ function drawHead() {
   for (const c of [R.head, R.headGlow, R.headRing]) { c.setAttribute('cx', x); c.setAttribute('cy', y); }
 }
 
-let toastId = 0;
-function toast(text, ms = 4200) {
-  const t = $('#toast'), id = ++toastId;
-  // «2026-й» и подобные слова не рвём на переносе
-  t.replaceChildren(...text.split(/(\S*-\S*)/).map((w, i) => {
+// «2026-й» и подобные слова не рвём на переносе
+function setText(e, text) {
+  e.replaceChildren(...text.split(/(\S*-\S*)/).map((w, i) => {
     if (i % 2 === 0) return w;
-    const e = document.createElement('span'); e.style.whiteSpace = 'nowrap'; e.textContent = w; return e;
+    const n = document.createElement('span'); n.style.whiteSpace = 'nowrap'; n.textContent = w; return n;
   }));
-  t.classList.add('show');
+}
+let toastId = 0;
+function toast(text, ms = 4200) {                // только стартовая подсказка в шапке
+  const t = $('#toast'), id = ++toastId;
+  setText(t, text); t.classList.add('show');
   after(ms, () => { if (toastId === id) t.classList.remove('show'); });
+}
+
+// Плашка тупика: рядом с концом линии, целиком в поле, не на пути назад.
+// Касания проходят сквозь неё, управление она не держит.
+let noteId = 0;
+const NOTE_MS = 3500;
+function hideNote() { noteId++; $('#note').classList.remove('show'); }
+function showNote(text) {
+  const box = $('#note'), id = ++noteId, W = stageBox.clientWidth, H = stageBox.clientHeight, w = S.walker, gap = 6;
+  setText(box, text);
+  const bw = box.offsetWidth, bh = box.offsetHeight, px = n => NODES[n].map(v => v * scale), adj = adjacency(w.stage);
+  // Путь назад — до ближайшей развилки включительно и на шаг дальше; остальная линия менее важна.
+  const back = w.trail.slice().reverse(), f = back.findIndex((n, i) => i && adj[n].length > 2), must = f < 0 ? back.length : f + 1;
+  const dots = [];
+  back.slice(1).forEach((n, i) => {
+    const [a, b] = [px(back[i]), px(n)];
+    for (let t = 0; t <= 1; t += .125) dots.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, i < must ? 1000 : 1]);
+  });
+  const head = px(w.last), road = 21 * scale + 3;
+  let best = null;
+  for (let x = gap; x <= W - bw - gap; x += 6) for (let y = gap; y <= H - bh - gap; y += 6) {
+    const near = Math.hypot(Math.max(x - head[0], 0, head[0] - x - bw), Math.max(y - head[1], 0, head[1] - y - bh));
+    let cost = near + Math.abs(x + bw / 2 - head[0]) * .1;
+    for (const [dx, dy, c] of dots) if (dx > x - road && dx < x + bw + road && dy > y - road && dy < y + bh + road) cost += c;
+    if (!best || cost < best.cost) best = { cost, x, y };
+  }
+  box.style.left = best.x + 'px'; box.style.top = best.y + 'px';
+  box.classList.add('show');
+  after(NOTE_MS, () => { if (noteId === id) hideNote(); });
 }
 
 function noteProgress() {
@@ -151,7 +183,7 @@ function onWalkEvent(e) {
   const n = e.node, w = S.walker;
   if (n === EXIT) { finale(); return false; }
   if (isDeadEnd(w.stage, n)) {                   // обычный тупик: шутка, линия остаётся, можно вернуться
-    toast(DEAD_END_JOKES[S.joke++ % DEAD_END_JOKES.length], 4000);
+    showNote(DEAD_END_JOKES[S.joke++ % DEAD_END_JOKES.length]);
     sound.fx('deadend');
   }
   noteProgress();
@@ -163,35 +195,50 @@ function onWalkEvent(e) {
 // улицы. Один меняет верный путь, другой — ложный; выглядят они одинаково.
 // Начинается только при попытке войти на закрывающийся участок (Walker.go);
 // линия стоит перед ним, и под ней ничего не меняется.
+// Порядок: карточка с шуткой в центре → она уходит → дороги меняются на
+// притемнённом поле, где ярко видны только сменные отрезки.
+const CARD_MS = 2600;
 function rebuild() {
-  const w = S.walker, k = w.stage, ev = EVENTS[k];
-  S.mode = 'frozen'; endDrag(); hideHint();
+  const w = S.walker, k = w.stage, ev = EVENTS[k], card = $('#event');
+  S.mode = 'frozen'; endDrag(); hideHint(); hideNote();
+  $('#toast').classList.remove('show');
   w.stage = k + 1;                               // правила меняются сразу, картинка — по шагам
-  toast(ev.text, 5600);
   sound.fx('stumble');
+  setText($('#event-text'), ev.text);
+  card.classList.add('show');
+  after(CARD_MS, () => { card.classList.remove('show'); after(400, () => turnRoads(k, ev)); });
+}
+function turnRoads(k, ev) {
   const mine = SWAPS.map((_, i) => i).filter(i => SWAPS[i].k === k);
-  const glow = (edge, i, color) => [[34, .3], [11, .95]].forEach(([sw, op]) =>
+  const glow = (edge, i, color) => [[52, .45], [18, 1]].map(([sw, op]) =>
     el('path', { d: seg(...edge.map(n => NODES[n])), stroke: color, 'stroke-width': sw, opacity: op, 'data-swap': i }, R.flash));
-  R.flash.replaceChildren(); R.flash.setAttribute('opacity', 0);
-  mine.forEach(i => glow(SWAPS[i].old, i, '#ff9d8a'));
-  after(300, () => tween(800, p => R.flash.setAttribute('opacity', Math.min(1, p * 4, (1 - p) * 4).toFixed(3)), () => {
-    R.flash.replaceChildren();
+  const pulse = p => R.flash.setAttribute('opacity', (.55 + .45 * Math.cos(p * Math.PI * 4)).toFixed(3));
+  R.flash.replaceChildren(); R.flash.setAttribute('opacity', 1);
+  mine.forEach(i => glow(SWAPS[i].old, i, '#ff8a78'));
+  tween(300, p => R.veil.setAttribute('opacity', (p * .6).toFixed(2)));
+  tween(1000, pulse, () => {                      // 1. что закроется
+    R.flash.replaceChildren(); R.flash.setAttribute('opacity', 1);
     const board = $('#board');
     board.classList.remove('shake'); void board.offsetWidth; board.classList.add('shake');
     if (ev.kind !== 'turn') sound.fx('gate');
     mine.forEach(i => setBarrier(i, true));
-    tween(1000, p => mine.forEach(i => turnRoad(i, p * p * (3 - 2 * p))), () => {
+    const arms = mine.map(i => glow(SWAPS[i].now, i, '#ffe9a8'));
+    tween(1200, p => mine.forEach((i, j) => {     // 2. поворот
+      const turn = turnRoad(i, p * p * (3 - 2 * p));
+      arms[j].forEach(a => a.setAttribute('transform', turn));
+    }), () => {
       setStage(k + 1); markProgress(k + 1);
-      mine.forEach(i => glow(SWAPS[i].now, i, '#ffe9a8'));
-      tween(2600, p => R.flash.setAttribute('opacity', Math.min(1, p * 8, (1 - p) * 3).toFixed(3)), () => R.flash.replaceChildren());
-      after(700, () => { S.mode = 'play'; S.idle = 0; noteProgress(); layout(); });
+      tween(1500, pulse, () => {                  // 3. что открылось
+        tween(700, p => { R.veil.setAttribute('opacity', (.6 * (1 - p)).toFixed(2)); R.flash.setAttribute('opacity', (1 - p).toFixed(2)); }, () => R.flash.replaceChildren());
+        S.mode = 'play'; S.idle = 0; noteProgress(); layout();
+      });
     });
-  }));
+  });
 }
 
 // ---------------- Финал ----------------
 function finale() {
-  S.mode = 'finale'; endDrag(); hideHint();
+  S.mode = 'finale'; endDrag(); hideHint(); hideNote();
   sound.fx('bells');
   const L = R.core.getTotalLength();
   R.runner.setAttribute('opacity', .95);
@@ -214,7 +261,8 @@ function finale() {
 function restart() {
   clearClock();
   $('#finale').hidden = true;
-  $('#toast').classList.remove('show');
+  $('#toast').classList.remove('show'); $('#event').classList.remove('show'); hideNote();
+  R.veil.setAttribute('opacity', 0);
   world.classList.remove('lit-city');
   R.flash.replaceChildren();
   S.walker = new Walker(0);

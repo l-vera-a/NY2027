@@ -135,11 +135,37 @@ body {
   40% { transform: translate(4px, -1px) rotate(.4deg); } 60% { transform: translate(-3px, 0); } 80% { transform: translate(2px, 1px); }
 }
 
+/* Плашка тупика — рядом с концом линии; касания проходят сквозь неё */
+.note {
+  position: absolute; left: 0; top: 0; margin: 0; width: max-content; max-width: min(216px, 70%); padding: 7px 12px 8px;
+  font: 700 16px/1.2 var(--serif); text-align: center; text-wrap: balance; color: #2a1a0c; background: #fff3d1;
+  border: 2px solid #ff9a5a; border-radius: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.6);
+  pointer-events: none; visibility: hidden; opacity: 0; transform: scale(.92); transition: opacity .2s, transform .2s, visibility 0s .2s;
+}
+.note.show { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
+body:has(.event.show) #snow { opacity: 0; }        /* снежинки не ложатся на буквы */
+/* Карточка перестройки — в центре поля, затем уходит, и меняются дороги */
+.event {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px;
+  background: rgba(8,18,38,.6); pointer-events: none; visibility: hidden; opacity: 0; transition: opacity .3s, visibility 0s .3s;
+}
+.event.show { visibility: visible; opacity: 1; transition-delay: 0s; }
+.event p {
+  margin: 0; max-width: 520px; padding: 26px 22px 28px; text-align: center; text-wrap: balance;
+  font: italic 700 clamp(24px, 7vw, 36px)/1.22 var(--serif); color: var(--gold-hi);
+  background: linear-gradient(180deg, #2a4478, #17294d); border: 2px solid var(--gold); border-radius: 22px;
+  box-shadow: 0 18px 50px rgba(0,0,0,.6), 0 0 50px rgba(243,196,106,.25);
+  transform: scale(.94); transition: transform .3s;
+}
+.event.show p { transform: none; }
+@media (min-width: 900px) { .note { font-size: 20px; max-width: 280px; } }
+
 /* Элементы карты */
 .win { fill: #ffcf73; transition: fill .8s; }
 .lit-city .win { fill: #fffbe6; }
-.gate-glow { transition: transform 1.2s ease; }
-.lit-city .gate-glow { transform: scale(1.7); }
+.gate-glow { transform-box: fill-box; transform-origin: center; animation: beacon 2.4s ease-in-out infinite; }
+@keyframes beacon { 50% { transform: scale(1.14); opacity: .75; } }
+.lit-city .gate-glow { animation: none; transform: scale(1.5); }
 .barrier-slot, .hint { transition: opacity .6s ease; }
 .barrier { transition: transform .7s cubic-bezier(.3,1.5,.5,1); transform-box: fill-box; }
 .tap-dot { animation: tapdot 1.8s ease-in-out infinite; }
@@ -175,7 +201,7 @@ body {
   .board { padding: 6px 16px 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ring, .tap-dot { animation: none; }
+  .ring, .tap-dot, .gate-glow { animation: none; }
 }
 @media (max-width: 340px) {
   #toast { font-size: 14.5px; line-height: 1.1; }

@@ -42,6 +42,7 @@ async function play(label, name, opts, how) {
     const st = () => page.evaluate(() => { const S = __ny2027.S; return { trail: S.walker.trail.join('-'), last: S.walker.last, mid: !!S.walker.cur, stage: S.walker.stage, mode: S.mode, dots: [...document.querySelectorAll('.tap-dot')].map(d => d.dataset.node) }; });
     const scr = n => page.evaluate(n => __ny2027.toScreen(n), n);
     const toast = () => page.$eval('#toast', t => t.classList.contains('show') ? t.textContent : '');
+    const says = q => page.$eval(q, t => getComputedStyle(t).visibility === 'visible' ? t.textContent : '');
     const until = (fn, arg, timeout = 9000) => page.waitForFunction(fn, arg, { timeout, polling: 50 }).then(() => true, () => false);
     const shot = n => page.screenshot({ path: join(root, `tests/last-${name}-${n}.png`) });
     const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
@@ -90,6 +91,12 @@ async function play(label, name, opts, how) {
     await page.click('#splash .sound-toggle'); check('переключатель звука', off === 'false' && await pressed() === 'true');
     await page.click('#go'); await sleep(300);
     check('весь лабиринт, 2026 и 2027 видны сразу, прокрутки нет', await whole(page));
+    check('подписи СТАРТ · 2026 и ФИНИШ · 2027 целиком видны, не мельче 12 px, не на дорогах', await page.evaluate(async () => {
+      const m = await import('/game/maze.js'), sc = await import('/game/scenery.js'), L = [...document.querySelectorAll('.gate-label')], g = document.querySelector('#stage').getBoundingClientRect();
+      return L.map(l => l.textContent).join() === 'СТАРТ · 2026,ФИНИШ · 2027' && L.every(l => { const r = l.getBoundingClientRect(), t = l.querySelector('text'), tb = t.getBBox(), b = l.querySelector('rect').getBBox();
+        const free = [0, .25, .5, .75, 1].every(q => [b.y, b.y + b.height].every(y => sc.roadDist([b.x + b.width * q, y]) >= 21));
+        return r.left >= g.left && r.right <= g.right && r.top >= g.top && r.bottom <= g.bottom && t.getAttribute('font-size') * __ny2027.scale >= 12 && tb.width < b.width - 8 && free; });
+    }));
     const frame = () => page.evaluate(() => { const w = document.querySelector('#world'), r = w.getBoundingClientRect(); return [w.getAttribute('viewBox'), r.x, r.y, r.width, document.querySelector('#map').getAttribute('viewBox')].join(); });
     const frame0 = await frame();
     await shot('game');
@@ -117,8 +124,18 @@ async function play(label, name, opts, how) {
           const fork = sol.slice(start, sol.indexOf(from)).findLast((n, i) => adj[n].some(m => !sol.includes(m)));
           let leaf = adj[fork].find(m => !sol.includes(m)), prev = fork;
           while (!isDeadEnd(k, leaf)) [prev, leaf] = [leaf, adj[leaf].find(m => m !== prev)];
-          await go(leaf); const s1 = await st(), said = await toast(); await sleep(1200); const s2 = await st();
+          await go(leaf); const s1 = await st(), said = await says('#note'), shown = Date.now();
+          const at = await page.evaluate(async ([back, n]) => {
+            const r = document.querySelector('#note').getBoundingClientRect(), g = document.querySelector('#stage').getBoundingClientRect();
+            const hit = [...back, n].slice(1).some((m, i) => { const a = __ny2027.toScreen([...back, n][i]), b = __ny2027.toScreen(m); for (let t = 0; t <= 1; t += .05) { const x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t; if (x > r.left && x < r.right && y > r.top && y < r.bottom) return true; } return false; });
+            const h = __ny2027.toScreen('@head');
+            return { inside: r.left >= g.left && r.right <= g.right && r.top >= g.top && r.bottom <= g.bottom, hit, far: Math.hypot(Math.max(r.left - h[0], 0, h[0] - r.right), Math.max(r.top - h[1], 0, h[1] - r.bottom)), font: parseFloat(getComputedStyle(document.querySelector('#note')).fontSize) };
+          }, [[leaf, ...simplePaths(k, leaf, fork)[0].slice(1, -1)], fork]);
+          check(`район ${k + 1}: плашка у конца пути, в пределах поля, путь назад не закрыт, шапка пуста`, at.inside && !at.hit && at.far < 60 && at.font >= 16 && !joke.test(await toast()), JSON.stringify(at));
+          if (first) await shot(`${k + 1}n`);
+          await sleep(1200); const s2 = await st();
           check(`район ${k + 1}: тупик ${leaf} — шутка, линия на месте, перестройки и точек нет`, joke.test(said) && s1.last === leaf && s2.trail === s1.trail && s2.mode === 'play' && s2.stage === k && !s2.dots.length, JSON.stringify(s2));
+          if (k === 0) { const t0 = Date.now(); await until(() => getComputedStyle(document.querySelector('#note')).visibility === 'hidden'); const ms = Date.now() - shown; check(`плашка сама исчезает через 3–4 с (${(ms / 1000).toFixed(1)})`, ms > 2900 && ms < 4300, String(t0 - shown)); }
           await go(fork); check(`район ${k + 1}: возврат из тупика к развилке ${fork}`, (await st()).last === fork);
         }
         await go(from); await sleep(400); let s = await st();
@@ -129,9 +146,12 @@ async function play(label, name, opts, how) {
         if (how === 'tap' || (how === 'mix' && k % 2)) await tapAt(mix(await scr(from), await scr(to), .8));
         else { const [a, b, c] = [await scr(from), await scr(to), await scr(far)]; await down(a); await move(b); await move(c); await up(); await sleep(60); }
         s = await st();
-        check(`перестройка ${k + 1}: попытка войти её запускает, линия стоит перед участком`, s.mode === 'frozen' && s.stage === k + 1 && s.trail === before && !s.mid && await toast() === EVENTS[k].text, JSON.stringify(s));
+        check(`перестройка ${k + 1}: попытка войти её запускает, линия стоит перед участком`, s.mode === 'frozen' && s.stage === k + 1 && s.trail === before && !s.mid && await says('#event') === EVENTS[k].text && !await toast(), JSON.stringify(s));
+        check(`перестройка ${k + 1}: карточка в центре поля, целиком, дороги ещё не меняются`, await page.evaluate(i => { const r = document.querySelector('#event-text').getBoundingClientRect(), g = document.querySelector('#stage').getBoundingClientRect(); return r.left >= g.left && r.right <= g.right && Math.abs((r.top + r.bottom - g.top - g.bottom) / 2) < 3 && !document.querySelector('.flash').children.length && document.querySelector(`[data-swap="${i}"][data-kind="old"]`).getAttribute('opacity') === '1'; }, k * 2));
+        if (first) { await sleep(350); await shot(`${k + 1}c`); }
         const mine = SWAPS.map((_, i) => i).filter(i => SWAPS[i].k === k);
         check(`перестройка ${k + 1}: дорожки поворачиваются на глазах`, await until(i => /rotate\((?!0\.00)/.test(document.querySelector(`[data-swap="${i}"][data-kind="now"]`).getAttribute('transform') || ''), mine[0]));
+        check(`перестройка ${k + 1}: карточки во время анимации уже нет`, await says('#event') === '');
         check(`перестройка ${k + 1}: новые дорожки подсвечены одинаково`, await until(ids => {
           const g = document.querySelector('.flash'), by = i => [...g.children].filter(p => p.dataset.swap === String(i)).map(p => ['stroke', 'stroke-width', 'opacity'].map(x => p.getAttribute(x)).join()).join(';');
           return +g.getAttribute('opacity') > .7 && by(ids[0]).includes('ffe9a8') && by(ids[0]) === by(ids[1]);
